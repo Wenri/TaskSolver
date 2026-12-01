@@ -656,13 +656,17 @@ def _install_loader(directory: Path, graph: BunGraph) -> dict[str, str]:
 _CONSUMER: Final = re.compile(r"async function " + IDENTIFIER + r"\((\{engine:[^{}]*\})\)\{")
 _COMPONENT: Final = re.compile(r"function " + IDENTIFIER + r"\((\{turn:[^{}]*\})\)\{")
 _FUNCTION: Final = re.compile(r"(?:async )?function " + IDENTIFIER + r"\(")
-_AGENT: Final = re.compile(r"agentId:(" + IDENTIFIER + r')\(\),mode:"prompt",priority:"next",'
-                           r'origin:\{kind:"human"\},skipSlashCommands:!0')
+_AGENT: Final = re.compile(r'(?:mode:"prompt",agentId:|agentId:(?=' + IDENTIFIER + r'\(\),mode:"prompt"))('
+                           + IDENTIFIER + r")\(\)")
 _EFFECT: Final = re.compile(r"(?<![\w$])(" + IDENTIFIER + r")=function\((" + IDENTIFIER + r"),(" + IDENTIFIER
                             + r")\)\{return " + IDENTIFIER + r"\.H\.useEffect\(\2,\3\)\}")
 _QUEUE_HOOK: Final = re.compile(r"function (" + IDENTIFIER + r")\(\)\{return " + IDENTIFIER + r"\(("
                                 + IDENTIFIER + r")\)\?\?" + IDENTIFIER + r"\(\)\}")
 _QUEUE_PROVIDER: Final = re.compile(r"\{queue:(" + IDENTIFIER + r"),children:" + IDENTIFIER + r"\}=")
+_MESSAGE_QUEUE: Final = re.compile(
+    r"(" + IDENTIFIER + r")=(" + IDENTIFIER + r")\(\)[^{}]{0,80}?const (" + IDENTIFIER + r")="
+    + IDENTIFIER + r"\.messageQueue\?\?\1;[\s\S]{0,400}?\((" + IDENTIFIER + r")(?:\.Provider)?,\{value:\3,children:"
+)
 _RESPONSE_PARSE: Final = re.compile(
     r"async function " + IDENTIFIER + r"\((" + IDENTIFIER + r"),(" + IDENTIFIER + r")\)\{"
     r"let\{response:(" + IDENTIFIER + r"),requestLogID:(" + IDENTIFIER + r"),"
@@ -733,15 +737,17 @@ def _patch_native_bridge(directory: Path, graph: BunGraph) -> dict[str, str]:
     release = _within(r"(" + IDENTIFIER + r")=await " + re.escape(feed) + r"\.readLock\.acquire\(\)",
                       text, consumer, "turn read lock").group(1)
     loop = _within(r"let (" + IDENTIFIER + r")((?:," + IDENTIFIER + r"=" + IDENTIFIER + r")?);try\{"
-                   + re.escape(names["onRead"]) + r"\?\.\(\);while\(!0\)\{let\{value:("
-                   + IDENTIFIER + r"),done:(" + IDENTIFIER + r")\}=await " + re.escape(engine) + r"\.next\(\);if\(\4\)break;",
+                   + re.escape(names["onRead"]) + r"\?\.\(\)(?:,(" + IDENTIFIER + r")=!0)?;while\(!0\)\{let\{value:("
+                   + IDENTIFIER + r"),done:(" + IDENTIFIER + r")\}=await " + re.escape(engine) + r"\.next\(\);if\(\5\)break;",
                    text, consumer, "turn event loop")
-    result, extra, frame, done = loop.group(1), loop.group(2), loop.group(3), loop.group(4)
-    final = _within(re.escape(f"}}finally{{{release}()}}return {result}}}"), text, consumer, "turn release")
+    result, extra, flag, frame, done = loop.group(1), loop.group(2), loop.group(3), loop.group(4), loop.group(5)
+    on_read = f"{names['onRead']}?.(),{flag}=!0" if flag else f"{names['onRead']}?.()"
+    clear_flag = f"{flag}=!1," if flag else ""
+    final = _within(re.escape(f"}}finally{{{clear_flag}{release}()}}return {result}}}"), text, consumer, "turn release")
     edits[consumer_module] = [
         (enqueue.end() - 3, enqueue.end() - 3, f",uuid:TS_LOCAL.userUuid({engine},{user}?.uuid)"),
         (loop.start(), loop.end(),
-         f"let {result}{extra};try{{TS_LOCAL.begin({engine},{user}?.uuid);{names['onRead']}?.();while(!0){{"
+         f"let {result}{extra};try{{TS_LOCAL.begin({engine},{user}?.uuid);{on_read};while(!0){{"
          f"let{{value:{frame},done:{done}}}=await {engine}.next();if({done})break;"
          f"TS_LOCAL.emit({engine},{user}?.uuid,{frame});"),
         (final.start() + len("}finally{"), final.start() + len("}finally{"),
@@ -772,6 +778,22 @@ def _patch_native_bridge(directory: Path, graph: BunGraph) -> dict[str, str]:
               for hook in _QUEUE_HOOK.finditer(other)
               for provider in _QUEUE_PROVIDER.finditer(other)
               if f"{hook.group(2)}.Provider,{{value:{provider.group(1)}," in other]
+    if not queues:
+        candidates = [(name, hook.group(1), hook.group(2)) for name, other in texts.items()
+                      for hook in _QUEUE_HOOK.finditer(other)]
+        for host_text in texts.values():
+            if ".messageQueue??" not in host_text:
+                continue
+            for mq in _MESSAGE_QUEUE.finditer(host_text):
+                for name, hook_local, ctx_local in candidates:
+                    try:
+                        hook_exp = _exported(texts[name], hook_local, "command queue hook")
+                        ctx_exp = _exported(texts[name], ctx_local, "command queue context")
+                        if (_imported(host_text, name, hook_exp, "command queue hook") == mq.group(2)
+                                and _imported(host_text, name, ctx_exp, "command queue context") == mq.group(4)):
+                            queues.append((name, hook_local))
+                    except ValueError:
+                        continue
     if len(queues) != 1:
         raise ValueError(f"Claude source contract 'command queue hook' matched {len(queues)} times, not once")
     queue_module, queue = queues[0]

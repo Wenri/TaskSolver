@@ -5,9 +5,9 @@
     "commit": "6c1b03f920981a5e93efae884a31fadbfabb9418"
   },
   "cli": {
-    "version": "2.1.332",
-    "url": "https://downloads.claude.ai/claude-code-releases/2.1.332/linux-x64/claude",
-    "sha256": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
-    "size": 402325736
+    "version": "2.1.333",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.333/linux-x64/claude",
+    "sha256": "d8b4eb85b7df544a72d690779048ec5eff60c1475f00cdd4f73d0c473634967b",
+    "size": 414204472
   }
 }
