@@ -179,10 +179,14 @@ Shell-mode specifics, each with its own machinery here:
 - **History**: `Session.history()` / `pykimi.sessions.read_transcript` project the store's
   wire journals into the same
   `{step_index, role, type, created_at, content}` shape `pycodex.sessions.read_transcript`
-  returns. Older `context.append_message` records and Kimi 2.x
+  returns, and `pykimi.list_sessions(home=..., workdir=...)` lists stored sessions. Older `context.append_message` records and Kimi 2.x
   `context.append_loop_event` records are supported together. Assistant steps and tool
   results are folded per agent, including interrupted/resumed steps and messages injected
   while tools are pending; journals from separate agents do not share fold state.
+
+## ACP v1 driver (`pykimi.KimiACPDriver` / `ACPClient`)
+
+Kimi Code's bundled `main.mjs` embeds `@moonshot-ai/acp-server` (`kimi acp`). `pykimi.KimiACPDriver` (`pykimi.ACPClient`, `KimiCodeModel.acp_client()` / `.acp_session()`) drives `node main.mjs acp` over stdio NDJSON via `SubprocessACPDriver` with `wirecap_node.node` attached (`kimi_turn` JSONL capture), pre-seeding workspace trust in `$KIMI_CODE_HOME` and supporting stdio/HTTP/SSE MCP servers, modes (`default`, `auto`, `plan`, `yolo`), config options, permissions, terminals, filesystem handlers, `session/load` replay, `session/list`, and `session/cancel`. Verified offline in `test_scripts/test_acp.py`.
 
 ## Tests
 Offline, no node/bundle needed (`pixi run python test_scripts/<file>.py`):

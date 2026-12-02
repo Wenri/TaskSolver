@@ -5,9 +5,9 @@ General agents class
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from os import PathLike
-from typing import Final, Protocol, Self, cast
+from typing import TYPE_CHECKING, Final, Protocol, Self, cast
 import os
 import pickle
 
@@ -19,6 +19,17 @@ from .common import AgentCompletion, CompletionAnswer, ParsedAnswer, Question, T
 from .event import EventCollection, EvaluateEvent, FeedbackEvent, InteractEvent, ThinkEvent
 from .keychain import KeyChain
 from .provider_types import BackendResult
+
+if TYPE_CHECKING:
+    from wirecap.runtime.acp import (
+        ACPBackendDriver,
+        ACPClientHandlers,
+        ACPMcpServer,
+        ACPServer,
+        ListSessionsResponse,
+        PermissionPolicy,
+    )
+    from .acp import TaskSolverACPSession
 
 
 class ModelBackend(Protocol):
@@ -354,11 +365,162 @@ class Agent(object):
 
 
 
-        if session_token is None:
-            self.session_token = str(ObjectId())
-            self.event_buffer = EventCollection()
+        self._explicit_session_token: str | None = session_token
+        self.session_token = session_token if session_token is not None else str(ObjectId())
+        self.event_buffer = EventCollection()
+
+    def acp_client(
+        self,
+        *,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> ACPBackendDriver:
+        """Create an ACP v1 + TaskSolver superset driver for this agent's backend."""
+        from .acp import DirectModelACPDriver
+        from .cli_backend import CLIBackendModel
+
+        if isinstance(self.visual_interface, CLIBackendModel):
+            cli_model = cast(CLIBackendModel, self.visual_interface)
+            return cli_model.acp_client(
+                handlers=handlers,
+                permission_policy=permission_policy,
+                mode=mode,
+            )
+        _ = mode
+        return DirectModelACPDriver(
+            self.visual_interface,
+            model_name=self.vision_model,
+            workspace=self.workspace,
+            handlers=handlers,
+            permission_policy=permission_policy or "allow_once",
+        )
+
+    def acp_session(
+        self,
+        *,
+        cwd: str | None = None,
+        session_id: str | None = None,
+        load: bool = False,
+        additional_directories: Sequence[str] = (),
+        mcp_servers: MCPServers | Sequence[ACPMcpServer] | None = None,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> TaskSolverACPSession:
+        """Open, resume, or load a stateful ACP v1 session bound to this agent's ``TaskSpec``."""
+        from .acp import TaskSolverACPSession
+        from .cli_backend import CLIBackendModel
+
+        eff_sid = session_id if session_id is not None else self._explicit_session_token
+        if isinstance(self.visual_interface, CLIBackendModel):
+            cli_model = cast(CLIBackendModel, self.visual_interface)
+            wrapped = cli_model.acp_session(
+                cwd=cwd,
+                session_id=eff_sid,
+                load=load,
+                additional_directories=additional_directories,
+                mcp_servers=mcp_servers,
+                handlers=handlers,
+                permission_policy=permission_policy,
+                mode=mode,
+            )
+            self.session_token = wrapped.session_id
+            return wrapped
+
+        driver = self.acp_client(
+            handlers=handlers,
+            permission_policy=permission_policy,
+            mode=mode,
+        )
+        target_cwd = cwd or self.workspace
+        if eff_sid:
+            sess = (
+                driver.load_session(
+                    eff_sid,
+                    target_cwd,
+                    additional_directories=additional_directories,
+                    mcp_servers=mcp_servers,
+                )
+                if load
+                else driver.resume_session(
+                    eff_sid,
+                    target_cwd,
+                    additional_directories=additional_directories,
+                    mcp_servers=mcp_servers,
+                )
+            )
         else:
-            raise NotImplementedError("Need to implement loading function for session_token")
+            sess = driver.new_session(
+                target_cwd,
+                additional_directories=additional_directories,
+                mcp_servers=mcp_servers,
+            )
+        sess._owns_driver = True
+        wrapped = TaskSolverACPSession.wrap(sess, task=self.task, backend_label=self.vision_model)
+        self.session_token = wrapped.session_id
+        return wrapped
+
+    def acp_server(
+        self,
+        *,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> ACPServer:
+        """Wrap this agent's backend in a wire-compliant NDJSON ACP v1 server."""
+        from wirecap.runtime.acp import ACPServer
+
+        return ACPServer(self.acp_client(permission_policy=permission_policy, mode=mode))
+
+    def list_sessions(
+        self,
+        *,
+        cwd: str | None = None,
+        cursor: str | None = None,
+    ) -> ListSessionsResponse:
+        """List stored ACP sessions for this agent's backend."""
+        with self.acp_client() as driver:
+            _ = driver.initialize()
+            return driver.list_sessions(cwd=cwd or self.workspace, cursor=cursor)
+
+    def fork_session(
+        self,
+        session_id: str,
+        *,
+        cwd: str | None = None,
+        additional_directories: Sequence[str] = (),
+        mcp_servers: MCPServers | Sequence[ACPMcpServer] | None = None,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> TaskSolverACPSession:
+        """Fork an existing session into a new branch and return a :class:`TaskSolverACPSession`."""
+        from .acp import TaskSolverACPSession
+        from .cli_backend import CLIBackendModel
+
+        driver = self.acp_client(handlers=handlers, permission_policy=permission_policy, mode=mode)
+        _ = driver.initialize()
+        forked = driver.fork_session(
+            session_id,
+            cwd or self.workspace,
+            additional_directories=additional_directories,
+            mcp_servers=mcp_servers,
+        )
+        forked._owns_driver = True
+        label = (
+            cast(CLIBackendModel, self.visual_interface).backend_label
+            if isinstance(self.visual_interface, CLIBackendModel)
+            else self.vision_model
+        )
+        wrapped = TaskSolverACPSession.wrap(forked, task=self.task, backend_label=label)
+        self.session_token = wrapped.session_id
+        return wrapped
+
+    def delete_session(self, session_id: str) -> None:
+        """Delete a stored session from this agent's backend."""
+        with self.acp_client() as driver:
+            _ = driver.initialize()
+            driver.delete_session(session_id)
 
     def save(self, to: str | PathLike[str]) -> Self:
         with open(to, "wb") as f:

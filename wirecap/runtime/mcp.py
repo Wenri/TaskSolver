@@ -20,7 +20,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from os import PathLike
-from typing import NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from ..types import json_loads_object
 
@@ -33,15 +33,86 @@ class MCPServerSpec(TypedDict):
     timeout: NotRequired[int]
 
 
+class MCPHttpServerSpec(TypedDict):
+    type: Literal["http"]
+    url: str
+    headers: dict[str, str]
+
+
+class MCPSseServerSpec(TypedDict):
+    type: Literal["sse"]
+    url: str
+    headers: dict[str, str]
+
+
+type AnyMCPServerSpec = MCPServerSpec | MCPHttpServerSpec | MCPSseServerSpec
+
 type MCPServers = Mapping[str, Mapping[str, object]]
 
 
 class MCPConfig(TypedDict):
-    mcpServers: dict[str, MCPServerSpec]
+    mcpServers: dict[str, AnyMCPServerSpec]
 
 # codex config keys are dotted paths; a server name must be a bare TOML key so
 # `mcp_servers.<name>` needs no quoting. Hyphens and underscores are both fine.
 BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _normalize_headers(raw: object) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if isinstance(raw, Mapping):
+        return {str(k): str(v) for k, v in cast(Mapping[object, object], raw).items()}
+    if isinstance(raw, Iterable) and not isinstance(raw, (str, bytes)):
+        headers: dict[str, str] = {}
+        for entry in cast(Iterable[object], raw):
+            if not isinstance(entry, Mapping):
+                raise TypeError("MCP header list entries must be mappings with 'name' and 'value'")
+            item = cast(Mapping[str, object], entry)
+            name = item.get("name")
+            value = item.get("value")
+            if not isinstance(name, str) or not name or value is None:
+                raise ValueError(f"Invalid MCP header entry: {entry!r}")
+            headers[name] = str(value)
+        return headers
+    raise TypeError("MCP headers must be a mapping or iterable of {name, value} dicts")
+
+
+def is_remote_server_spec(spec: Mapping[str, object]) -> bool:
+    """True when ``spec`` configures an HTTP or SSE remote MCP server rather than stdio."""
+    kind = spec.get("type")
+    if kind in ("http", "sse"):
+        return True
+    return kind is None and "command" not in spec and isinstance(spec.get("url"), str)
+
+
+def normalize_any_server_spec(spec: Mapping[str, object]) -> AnyMCPServerSpec:
+    """Validate and normalize a ``stdio``, ``http``, or ``sse`` MCP server spec."""
+    if not isinstance(spec, dict):
+        raise TypeError(f"MCP server spec must be a dict, got {type(spec)!r}")
+    if is_remote_server_spec(spec):
+        kind_raw = spec.get("type") or "http"
+        if kind_raw not in ("http", "sse"):
+            raise ValueError(f"Unsupported remote MCP server type {kind_raw!r}")
+        url = spec.get("url")
+        if not isinstance(url, str) or not url:
+            raise ValueError(f"Remote MCP server spec needs a non-empty 'url' string: {spec!r}")
+        headers = _normalize_headers(spec.get("headers") if "headers" in spec else spec.get("http_headers"))
+        out = dict(spec)
+        out["type"] = kind_raw
+        out["url"] = url
+        out["headers"] = headers
+        out.pop("http_headers", None)
+        return cast(AnyMCPServerSpec, out)
+    return normalize_server_spec(spec)
+
+
+def env_wrapped_any(spec: Mapping[str, object],
+                    unset: Sequence[str] = ("PYTHONHOME",)) -> AnyMCPServerSpec:
+    """Like :func:`env_wrapped` for stdio specs, while normalizing remote HTTP/SSE specs unchanged."""
+    if is_remote_server_spec(spec):
+        return normalize_any_server_spec(spec)
+    return env_wrapped(spec, unset=unset)
 
 
 def normalize_server_spec(spec: Mapping[str, object]) -> MCPServerSpec:
@@ -94,7 +165,7 @@ def env_wrapped(spec: Mapping[str, object], unset: Sequence[str] = ("PYTHONHOME"
 
 def render_mcp_servers(servers: MCPServers) -> MCPConfig:
     """``{"mcpServers": {name: normalized spec}}`` — the shared config document."""
-    return {"mcpServers": {name: normalize_server_spec(spec)
+    return {"mcpServers": {name: normalize_any_server_spec(spec)
                            for name, spec in servers.items()}}
 
 
@@ -124,7 +195,7 @@ def write_mcp_servers_json(servers: MCPServers, path: str | PathLike[str],
         raise TypeError("mcpServers must be an object")
     entries = cast(dict[str, object], existing)
     for name, spec in servers.items():
-        entries[name] = normalize_server_spec(spec)
+        entries[name] = normalize_any_server_spec(spec)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w") as f:
         json.dump(doc, f, indent=indent)
@@ -147,12 +218,24 @@ def toml_value(value: object) -> str:
     raise TypeError(f"cannot render {type(value)!r} as TOML")
 
 
+def _codex_toml_table(spec: AnyMCPServerSpec) -> dict[str, object]:
+    raw = cast(Mapping[str, object], spec)
+    if raw.get("type") in ("http", "sse"):
+        table: dict[str, object] = {"url": raw["url"]}
+        headers = raw.get("headers")
+        if isinstance(headers, Mapping) and headers:
+            table["http_headers"] = dict(cast(Mapping[str, str], headers))
+        return table
+    return dict(raw)
+
+
 def codex_config_flags(servers: MCPServers) -> list[str]:
     """codex CLI flags: one ``-c mcp_servers.<name>=<inline TOML table>`` per server.
 
     Server names must be bare TOML keys (``[A-Za-z0-9_-]+``) because they ride
     in a dotted config path; anything else raises rather than producing a flag
-    codex would misparse.
+    codex would misparse. Supports both stdio (``command``) and remote HTTP (``url``)
+    MCP servers.
     """
     flags: list[str] = []
     for name, spec in servers.items():
@@ -160,7 +243,8 @@ def codex_config_flags(servers: MCPServers) -> list[str]:
             raise ValueError(
                 f"MCP server name {name!r} is not a bare TOML key "
                 "([A-Za-z0-9_-]+); rename the server for the codex backend")
-        flags += ["-c", f"mcp_servers.{name}={toml_value(normalize_server_spec(spec))}"]
+        normalized = normalize_any_server_spec(spec)
+        flags += ["-c", f"mcp_servers.{name}={toml_value(_codex_toml_table(normalized))}"]
     return flags
 
 

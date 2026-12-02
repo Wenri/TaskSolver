@@ -296,7 +296,7 @@ jobs:
               test_wire_bridge test_wirecap_framing test_mcp_serializers test_terminal test_tasksolver_terminal \
               test_webterm test_webterm_views test_webpage test_agy_symbols test_agy_stubs test_appresponse test_config \
               test_system_messages test_agy_system_message_queue test_agy_system_message_api \
-              test_claude_native; do
+              test_claude_native test_acp; do
             suite "$test" pixi run python "test_scripts/$test.py"
           done
           # The native UI and bridge checks prove that a Claude release's source contracts still

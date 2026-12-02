@@ -9,10 +9,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, Self, TypedDict, cast, runtime_checkable
 
+from urllib.parse import unquote, urlparse
+
 from bson import ObjectId
 from loguru import logger
 from PIL import Image
 import requests
+
+from wirecap.runtime.acp import schema as _acp_schema
 
 from .utils import URL
 
@@ -37,7 +41,7 @@ class ImageContent(TypedDict):
 
 
 type QuestionContent = TextContent | ImageContent
-type QuestionComponent = URL | Path | str | ParsedAnswer | Image.Image
+type QuestionComponent = URL | Path | str | ParsedAnswer | Image.Image | _acp_schema.ContentBlock
 type QuestionTag = tuple[str, ...] | None
 type TaggedComponent = tuple[QuestionComponent, QuestionTag]
 type ResponseMetadata = dict[str, object]
@@ -211,7 +215,18 @@ class Question(object):
                 for nested, nested_tag in component.eval():
                     self.elements.append((nested, (nested_tag or ()) + tag if tag is not None
                                           else nested_tag))
-            elif isinstance(component, (URL, Path, str, ParsedAnswer, Image.Image)):
+            elif isinstance(component, (
+                URL,
+                Path,
+                str,
+                ParsedAnswer,
+                Image.Image,
+                _acp_schema.TextContent,
+                _acp_schema.ImageContent,
+                _acp_schema.AudioContent,
+                _acp_schema.ResourceLink,
+                _acp_schema.EmbeddedResource,
+            )):
                 self.elements.append((component, tag))
             else:
                 raise ValueError(f"invalid element type {type(component)} in question input!")
@@ -360,9 +375,119 @@ class Question(object):
                 payload.append(self.get_local_image_content(el))
             elif isinstance(el, URL):
                 payload.append(self.get_remote_image_content(el))
+            elif isinstance(el, _acp_schema.TextContent):
+                payload.append(self.get_text_content(el.text))
+            elif isinstance(el, _acp_schema.ImageContent):
+                if el.data:
+                    raw = base64.b64decode(el.data)
+                    img = Image.open(io.BytesIO(raw))
+                    img.load()
+                    if save_local is True:
+                        payload.append(self.get_pil_image_content_savecopy(img, save_dir))
+                    else:
+                        payload.append({
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{el.mime_type};base64,{el.data}"},
+                            "image": img,
+                        })
+                elif el.uri and el.uri.startswith("file://"):
+                    fp = unquote(urlparse(el.uri).path)
+                    payload.append(self.get_local_image_content(fp))
+                elif el.uri:
+                    payload.append(self.get_remote_image_content(URL(el.uri)))
+            elif isinstance(el, (_acp_schema.AudioContent, _acp_schema.ResourceLink, _acp_schema.EmbeddedResource)):
+                payload.append(self.get_text_content(_acp_schema.format_block_as_text(el)))
             else:
                 payload.append(self.get_text_content(str(el)))
         return payload
+
+    def to_acp_blocks(self, *, save_images_dir: str | Path | None = None) -> list[_acp_schema.ContentBlock]:
+        """Convert this :class:`Question` into ordered ACP v1 :data:`ContentBlock` items."""
+        blocks: list[_acp_schema.ContentBlock] = []
+        for el in self.question_components:
+            if isinstance(el, (
+                _acp_schema.TextContent,
+                _acp_schema.ImageContent,
+                _acp_schema.AudioContent,
+                _acp_schema.ResourceLink,
+                _acp_schema.EmbeddedResource,
+            )):
+                blocks.append(el)
+            elif isinstance(el, str):
+                blocks.append(_acp_schema.TextContent(text=el))
+            elif isinstance(el, ParsedAnswer):
+                blocks.append(_acp_schema.TextContent(text=str(el)))
+            elif isinstance(el, Image.Image):
+                uri: str | None = None
+                if save_images_dir is not None:
+                    saved = self.get_pil_image_content_savecopy(el, save_images_dir)
+                    lp = saved.get("local_path")
+                    if lp:
+                        uri = Path(lp).resolve().as_uri()
+                    url_str = saved["image_url"]["url"]
+                    _, _, b64 = url_str.partition(",")
+                    blocks.append(_acp_schema.ImageContent(data=b64, mime_type="image/png", uri=uri))
+                else:
+                    with io_semaphore:
+                        buf = io.BytesIO()
+                        el.save(buf, format="PNG")
+                        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                    blocks.append(_acp_schema.ImageContent(data=b64, mime_type="image/png"))
+            elif isinstance(el, Path):
+                resolved = el.resolve()
+                file_uri = resolved.as_uri()
+                if resolved.is_file():
+                    raw = resolved.read_bytes()
+                    mime = image_media_type(raw, default="")
+                    if mime:
+                        b64 = base64.b64encode(raw).decode("ascii")
+                        blocks.append(_acp_schema.ImageContent(data=b64, mime_type=mime, uri=file_uri))
+                    else:
+                        try:
+                            txt = raw.decode("utf-8")
+                            blocks.append(
+                                _acp_schema.EmbeddedResource(
+                                    resource=_acp_schema.TextResourceContents(uri=file_uri, text=txt)
+                                )
+                            )
+                        except UnicodeDecodeError:
+                            b64 = base64.b64encode(raw).decode("ascii")
+                            blocks.append(
+                                _acp_schema.EmbeddedResource(
+                                    resource=_acp_schema.BlobResourceContents(uri=file_uri, blob=b64)
+                                )
+                            )
+                else:
+                    blocks.append(_acp_schema.ResourceLink(uri=file_uri, name=el.name or str(el)))
+            else:
+                url_s = str(el)
+                blocks.append(_acp_schema.ImageContent(data="", mime_type="image/png", uri=url_s))
+        return blocks
+
+    @classmethod
+    def from_acp_blocks(cls, blocks: Sequence[_acp_schema.ContentBlock]) -> Question:
+        """Construct a :class:`Question` from ACP v1 :data:`ContentBlock` items, decoding inline
+        images into live ``PIL.Image`` instances while preserving non-image ACP blocks losslessly."""
+        items: list[object] = []
+        for b in blocks:
+            if isinstance(b, _acp_schema.TextContent):
+                items.append(b.text)
+            elif isinstance(b, _acp_schema.ImageContent):
+                if b.data:
+                    raw = base64.b64decode(b.data)
+                    img = Image.open(io.BytesIO(raw))
+                    img.load()
+                    items.append(img)
+                elif b.uri and b.uri.startswith("file://"):
+                    fp = Path(unquote(urlparse(b.uri).path))
+                    items.append(fp if fp.exists() else b)
+                elif b.uri:
+                    items.append(URL(b.uri))
+                else:
+                    items.append(b)
+            else:
+                items.append(b)
+        return cls(items)
 
 
 class TaskSpec(object):

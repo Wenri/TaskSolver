@@ -44,6 +44,7 @@ pixi run python test_scripts/test_codex_sdk.py
 pixi run python test_scripts/test_codex_sdk_native.py
 pixi run python test_scripts/test_kimi_capture.py
 pixi run python test_scripts/test_chat_mode.py        # chat mode, image files, vendored paths
+pixi run python test_scripts/test_acp.py              # ACP v1 + TaskSolver superset across all backends
 
 # Live provider examples (credentials required)
 python test_scripts/text_only.py --model claude-code   # claude, claude-code, gpt, gemini, qwen, intern
@@ -298,12 +299,10 @@ announces absolute paths.
 `rough_guess()` directly, so treat the loop as an extension point.
 
 ### MCP provisioning (`wirecap/runtime/mcp.py`)
-The canonical server spec is `{"command", "args", "env"}`; `wirecap/runtime/mcp.py` (parent-side)
-normalizes it and serializes it per CLI. `Agent(mcp_servers=, workspace=)` reaches Claude (SDK
-`mcp_servers`), agy (`pyagy.write_mcp_servers` into the scoped or global store), Codex (`-c` flags
-or app-server config) and Kimi (`.kimi-code/mcp.json`). Server commands are wrapped in
-`/usr/bin/env -u PYTHONHOME` so they can start their own interpreters. Non-CLI backends raise on
-`mcp_servers`/`workspace`. Tests: `test_mcp_serializers.py`, `test_kimi_argv.py`.
+The canonical server spec supports stdio (`{"command", "args", "env"}`) and remote HTTP/SSE (`{"type": "http"|"sse", "url", "headers"}`); `wirecap/runtime/mcp.py` (parent-side) normalizes it (`normalize_server_spec` for stdio, `normalize_any_server_spec` / `env_wrapped_any` for all transports) and serializes it per CLI. `Agent(mcp_servers=, workspace=)` reaches Claude (SDK `mcp_servers`), agy (`pyagy.write_mcp_servers` into the scoped or global store), Codex (`-c` flags or app-server config) and Kimi (`.kimi-code/mcp.json`). Server commands are wrapped in `/usr/bin/env -u PYTHONHOME` so they can start their own interpreters. Non-CLI backends raise on `mcp_servers`/`workspace`. Tests: `test_mcp_serializers.py`, `test_kimi_argv.py`.
+
+### Agent Client Protocol (ACP v1) superset (`wirecap/runtime/acp/` + `tasksolver/acp.py`)
+Every backend implements `ACPBackendDriver` (`pyagy.AgyACPDriver` over `agy acp`, `pykimi.KimiACPDriver` over `kimi acp`, `pycodex.CodexACPDriver` over `codex app-server`, `pyclaude.ClaudeACPDriver` using a single-task `ClaudeSDKClient` actor per session, and `DirectModelACPDriver` for HTTP/local VLM adapters). `Agent.acp_client()`, `Agent.acp_session() -> TaskSolverACPSession`, `Agent.acp_server() -> ACPServer` (`python -m tasksolver.acp`), `Agent.list_sessions()`, `Agent.fork_session()`, `Agent.delete_session()`, and `Question.to_acp_blocks()` / `from_acp_blocks()` expose full ACP v1 (`initialize`, `authenticate`, `logout`, `session/new|load|resume|list|fork|close|delete|prompt|cancel|set_mode|set_model|set_config_option`, all 13 `session/update` variants, reverse-RPC `session/request_permission`, `elicitation/create`, `fs/*`, `terminal/*`) strictly enriched with `TaskSpec` parse retries (`sess.run_once`, `sess.rough_guess`), `wirecap` JSONL turn capture, `Usage` + `total_cost_usd` + `explicit_reasoning_output`, Codex `steer()`, and Antigravity `send_system_message()`. Tests: `test_scripts/test_acp.py`.
 
 `pycodex.ask()` also takes `codex_home=`, `session_id=` / `continue_latest=` (`codex exec resume`;
 the returned id is read from the store, so a silent fork shows), `prompt_via_stdin=` and

@@ -127,6 +127,14 @@ class AgyResponse:
     def __str__(self) -> str:
         return self.text
 
+    @property
+    def explicit_reasoning_output(self) -> str:
+        return "\n\n".join(
+            reasoning for t in self.turns
+            if isinstance(reasoning := t.get("reasoning"), str)
+            and reasoning and t.get("model") == self.model
+        )
+
     @classmethod
     def from_objs(cls, objs: Sequence[Event], transcript: str, **meta: Unpack[ResponseMeta]) -> AgyResponse:
         """Build a response from the decoded objects the worker streamed home + the PTY

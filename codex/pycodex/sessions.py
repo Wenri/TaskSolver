@@ -121,6 +121,25 @@ def latest_session_id(home: PathInput | None = None, cwd: PathInput | None = Non
     return None
 
 
+def list_sessions(home: PathInput | None = None, cwd: PathInput | None = None) -> list[JSONObject]:
+    """Unique stored threads in newest-first order: ``[{"session_id", "cwd", "path"}]``."""
+    want = os.path.realpath(cwd) if cwd else None
+    seen: set[str] = set()
+    out: list[JSONObject] = []
+    for p in list_rollouts(home):
+        meta = read_meta(p) or {}
+        sid = _session_id_of(p) or _meta_session_id(meta)
+        if not sid or sid in seen:
+            continue
+        rec_cwd = meta.get("cwd")
+        cwd_str = rec_cwd if isinstance(rec_cwd, str) else ""
+        if want and (not cwd_str or os.path.realpath(cwd_str) != want):
+            continue
+        seen.add(sid)
+        out.append({"session_id": sid, "cwd": cwd_str, "path": p})
+    return out
+
+
 def read_transcript(session_id: str | None, home: PathInput | None = None) -> list[TranscriptRow]:
     """The stored transcript for ``session_id`` — a list of
     ``{step_index, role, type, content}`` in file order, mirroring the shape

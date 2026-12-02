@@ -23,14 +23,18 @@ it was not given, raises ``ChatModeViolation``. Written for agy 1.5, whose file 
 """
 import os
 from collections.abc import Mapping, Sequence
-from typing import Final, Unpack, cast
+from typing import TYPE_CHECKING, Final, Unpack, cast
 
 from tasksolver.cli_backend import CLIBackendModel, CLIPayload, Message, string_prompt
 from tasksolver.common import ResponseMetadata, TaskSpec
+from wirecap.runtime.acp import ACPClientHandlers, PermissionPolicy
 from wirecap.runtime.mcp import MCPServers
 from wirecap.types import JSONObject, json_array, json_object
 
 from .client import AgyResponse, AskOptions, Session, SessionOptions, ask_many as _agy_ask_many
+
+if TYPE_CHECKING:
+    from .acp import AgyACPDriver
 
 #: the workspace agent chat mode runs as (``<workspace>/.agents/agents/<name>/agent.md``)
 CHAT_AGENT: Final = "tasksolver-chat"
@@ -105,7 +109,11 @@ class AgyModel(CLIBackendModel[AgyResponse]):
             from wirecap.runtime.workspace import ensure_git_workspace
             workspace = ensure_git_workspace(workspace)
             write_chat_agent(workspace, system_prompt or CHAT_PROMPT)
+        elif system_prompt:
+            from wirecap.runtime.workspace import ensure_git_workspace
+            workspace = ensure_git_workspace(workspace, instructions=system_prompt)
         self.chat = chat
+        self.system_prompt = system_prompt
         # agy's --effort (low|medium|high); chat mode defaults to low
         self.effort = effort
         self.extra_flags = list(extra_flags or [])
@@ -241,6 +249,44 @@ class AgyModel(CLIBackendModel[AgyResponse]):
         if self.chat:
             kw["enable_system_messages"] = False
         return Session(**kw)
+
+    def _default_acp_session_id(self) -> str | None:
+        return self.conversation_id
+
+    def acp_client(
+        self,
+        *,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> AgyACPDriver:
+        """Create a native ACP v1 client (:class:`AgyACPDriver`) over bundled ``agy acp``."""
+        from .acp import AgyACPDriver
+
+        eff_policy: PermissionPolicy = (
+            permission_policy
+            if permission_policy is not None
+            else ("allow_always" if self.skip_permissions else "allow_once")
+        )
+        return AgyACPDriver(
+            model=self.model,
+            workspace=self.workspace,
+            timeout=self.timeout,
+            mcp_servers=self.mcp_servers,
+            data_dir=self.data_dir,
+            app_data_dir=self.app_data_dir,
+            account=self.account,
+            isolated_auth=self.isolated_auth,
+            trust=not self.chat,
+            extra_flags=self.extra_flags,
+            extra_env=self.extra_env,
+            enable_system_messages=not self.chat,
+            system_prompt=self.system_prompt,
+            handlers=handlers,
+            permission_policy=eff_policy,
+            mode=mode,
+            effort=self.effort,
+        )
 
 
 def write_chat_agent(workspace: str, prompt: str = CHAT_PROMPT, name: str = CHAT_AGENT) -> str:

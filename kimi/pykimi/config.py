@@ -16,8 +16,13 @@ import os
 import re
 import time
 
-from wirecap.runtime.mcp import MCPServers, env_wrapped, kimi_mcp_json, kimi_mcp_toml_lines, \
-    normalize_server_spec
+from wirecap.runtime.mcp import (
+    MCPServers,
+    env_wrapped_any,
+    kimi_mcp_json,
+    kimi_mcp_toml_lines,
+    normalize_any_server_spec,
+)
 
 from . import sessions as _sessions
 
@@ -26,11 +31,11 @@ __all__ = ["mcp_json", "kimi_mcp_toml_lines", "encode_workdir_key",
 
 
 def mcp_json(servers: MCPServers, unset_pythonhome: bool = True, indent: int = 2) -> str:
-    """The ``{"mcpServers": …}`` JSON document for arbitrary ``{name: {command, args, env}}``
+    """The ``{"mcpServers": …}`` JSON document for arbitrary stdio/HTTP/SSE MCP server
     specs, PYTHONHOME-unwrapped by default (see module docstring). Write it to one of the paths
     the CLI discovers — :func:`pykimi.ask` uses the workspace-local ``.kimi-code/mcp.json``."""
-    normalized = {name: (env_wrapped(spec) if unset_pythonhome
-                         else normalize_server_spec(spec))
+    normalized = {name: (env_wrapped_any(spec) if unset_pythonhome
+                         else normalize_any_server_spec(spec))
                   for name, spec in servers.items()}
     return kimi_mcp_json(normalized, indent=indent)
 

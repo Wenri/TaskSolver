@@ -176,11 +176,11 @@ def normalize_server_spec(spec: Mapping[str, object], unset_pythonhome: bool = T
 
 def write_mcp_servers(servers: Mapping[str, Mapping[str, object]], *, path: str | None = None,
                       merge: bool = True, unset_pythonhome: bool = True) -> str:
-    """Register arbitrary MCP servers (``{name: {command, args, env}}``) with agy.
+    """Register arbitrary MCP servers (stdio ``{command, args, env}`` or HTTP/SSE ``{type, url, headers}``) with agy.
 
     Unlike :func:`write_mcp_config` — which renders TaskSolver's own
     tools/context server — this writes caller-supplied specs verbatim (after
-    :func:`normalize_server_spec`). ``merge=True`` preserves other entries in an
+    normalization / PYTHONHOME unwrap). ``merge=True`` preserves other entries in an
     existing config; ``path`` defaults to :func:`detect_config_path` (the GLOBAL
     store — concurrent sessions with colliding names race there, so scope the
     store via a ``data_dir`` home and pass its config path for parallel runs).
@@ -188,8 +188,10 @@ def write_mcp_servers(servers: Mapping[str, Mapping[str, object]], *, path: str 
     """
     from wirecap.runtime import mcp as _mcp
     path = path or detect_config_path()
-    normalized = {name: normalize_server_spec(spec, unset_pythonhome)
-                  for name, spec in servers.items()}
+    normalized = {
+        name: (_mcp.env_wrapped_any(spec) if unset_pythonhome else _mcp.normalize_any_server_spec(spec))
+        for name, spec in servers.items()
+    }
     return _mcp.write_mcp_servers_json(normalized, path, merge=merge)
 
 

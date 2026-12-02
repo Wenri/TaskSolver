@@ -79,7 +79,39 @@ def extract_usage(events: Sequence[JSONObject]) -> JSONObject:
         "output_tokens": u.get("output_tokens"),
         "reasoning_output_tokens": json_object(u.get("output_tokens_details") or {}).get("reasoning_tokens"),
         "total_tokens": u.get("total_tokens"),
+        "raw": u,
     }
+
+
+def extract_tool_calls(events: Sequence[JSONObject]) -> list[JSONObject]:
+    """Extract ``function_call`` / ``custom_tool_call`` items from completed Responses items."""
+    seen: set[str] = set()
+    calls: list[JSONObject] = []
+
+    def _add(item: JSONObject) -> None:
+        itype = item.get("type")
+        if itype not in ("function_call", "custom_tool_call", "mcp_call"):
+            return
+        cid = str(item.get("call_id") or item.get("id") or "")
+        if cid and cid in seen:
+            return
+        if cid:
+            seen.add(cid)
+        calls.append({
+            "id": item.get("call_id") or item.get("id"),
+            "name": item.get("name"),
+            "arguments": item.get("arguments") if "arguments" in item else item.get("input"),
+        })
+
+    for ev in events:
+        item = ev.get("item")
+        if ev.get("type") == "response.output_item.done" and isinstance(item, dict):
+            _add(item)
+    resp = _completed_response(events)
+    for item in json_array((resp or {}).get("output") or []):
+        if isinstance(item, dict):
+            _add(item)
+    return calls
 
 
 def _headers_model(value: JSONValue) -> str | None:
@@ -168,6 +200,7 @@ def build_turn_from_events(events: Sequence[JSONObject], resp_t: float | None,
         "resp_stream": resp_stream,
         "text": assemble_text(events),
         "reasoning": assemble_reasoning(events),
+        "tool_calls": extract_tool_calls(events),
         "model": model_version(events),
         "usage": extract_usage(events),
         "finish_reason": finish_reason(events),

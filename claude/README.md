@@ -298,11 +298,21 @@ variables (`pyclaude.client.PARENT_SESSION_ENV`: session id, messaging socket an
 token, effort, ...) blanked, so a process started inside Claude Code does not
 join that session.
 
+## ACP v1 driver (`pyclaude.ClaudeACPDriver` / `ACPClient`)
+
+`pyclaude.ClaudeACPDriver` (aliased as `pyclaude.ACPClient` and exposed via `ClaudeAgentModel.acp_client()` / `.acp_session()`) adapts the bundled Agent SDK onto TaskSolver's unified ACP v1 + superset interface (`wirecap.runtime.acp`):
+
+- Keeps one persistent single-task `ClaudeSDKClient` actor per open session on a background event loop, satisfying AnyIO's cancel-scope task affinity while preserving live connection state across turns.
+- Enables `include_partial_messages=True` to stream `StreamEvent` text and thinking deltas (`AgentMessageChunk`, `AgentThoughtChunk`), `TodoWrite` (`PlanSnapshot`), tool calls and results (`ToolCallStart`, `ToolCallProgress`), `slash_commands` (`AvailableCommandsUpdate`), and `ResultMessage` cost/token metrics (`UsageUpdate`, `total_cost_usd`) alongside `wirecap` `claude_turn` capture.
+- Bridges `can_use_tool` to ACP `session/request_permission` and `AskUserQuestion` to `elicitation/create` without blocking `client.interrupt()` on `session/cancel`.
+- Implements offline transcript operations (`list_sessions`, `load_session` with replay, `fork_session`, `delete_session`) via the bundled SDK's session helpers (also available directly from `pyclaude`).
+
 ## Verification
 
 Run these checks from the TaskSolver checkout:
 
 ```bash
+pixi run python test_scripts/test_acp.py
 pixi run python test_scripts/test_claude_sdk.py
 pixi run python test_scripts/test_claude_bundle.py
 pixi run python test_scripts/test_claude_decode.py

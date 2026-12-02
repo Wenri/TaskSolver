@@ -19,11 +19,13 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from collections.abc import AsyncIterator, Coroutine, Mapping
 from typing import Final, Self, Unpack, cast
 
+from wirecap.decode.turns import Usage
 from wirecap.types import JSONObject, JSONValue, json_object
 from wirecap.runtime.terminal import TerminalScreen
 from ._env import bundled_cli
-from .types import (AskOptions, MCPServers, Prompt, SDK, SDKOptionsFactory,
-                    SDKResultMessage, TerminalSDK, TerminalSDKClient, Tools)
+from .types import (ACPSDK, AskOptions, MCPServers, Prompt, SDK, SDKOptionsFactory,
+                    SDKResultMessage, SDKSessionInfoProtocol, SDKSessionMessageProtocol,
+                    TerminalSDK, TerminalSDKClient, Tools)
 
 
 def _load_sdk() -> SDK:
@@ -99,6 +101,29 @@ class ClaudeResponse:
     def exit_status(self) -> int:
         return int(self.timed_out or not self.result or bool(self.result.get("is_error"))
                    or self.result.get("subtype", "success") != "success")
+
+    @property
+    def explicit_reasoning_output(self) -> str:
+        return "\n\n".join(self.thoughts)
+
+    @property
+    def usage_summary(self) -> Usage:
+        def _int(val: object) -> int:
+            return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+        inp = _int(self.usage.get("input_tokens"))
+        cache_read = _int(self.usage.get("cache_read_input_tokens"))
+        cache_create = _int(self.usage.get("cache_creation_input_tokens"))
+        out = _int(self.usage.get("output_tokens"))
+        total_in = inp + cache_read + cache_create
+        return Usage(
+            input_tokens=total_in,
+            cached_input_tokens=cache_read,
+            output_tokens=out,
+            reasoning_output_tokens=0,
+            total_tokens=total_in + out,
+            raw=dict(self.usage),
+        )
 
     def metadata(self) -> dict[str, object]:
         return {
@@ -402,3 +427,52 @@ class Session:
 
     async def __aexit__(self, *_: object) -> None:
         self.close()
+
+
+def list_sessions(
+    directory: str | os.PathLike[str] | None = None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    include_worktrees: bool = True,
+) -> list[SDKSessionInfoProtocol]:
+    """List saved Claude Code sessions on disk via the bundled Agent SDK."""
+    sdk = cast(ACPSDK, _load_sdk())
+    dir_str = str(Path(directory).resolve()) if directory is not None else None
+    return sdk.list_sessions(directory=dir_str, limit=limit, offset=offset, include_worktrees=include_worktrees)
+
+
+def get_session_messages(
+    session_id: str,
+    directory: str | os.PathLike[str] | None = None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[SDKSessionMessageProtocol]:
+    """Read historical user/assistant messages from a saved Claude session transcript."""
+    sdk = cast(ACPSDK, _load_sdk())
+    dir_str = str(Path(directory).resolve()) if directory is not None else None
+    return sdk.get_session_messages(session_id, directory=dir_str, limit=limit, offset=offset)
+
+
+def fork_session(
+    session_id: str,
+    directory: str | os.PathLike[str] | None = None,
+    *,
+    up_to_message_id: str | None = None,
+    title: str | None = None,
+) -> str:
+    """Fork a saved Claude session into a new UUID branch and return the new session ID."""
+    sdk = cast(ACPSDK, _load_sdk())
+    dir_str = str(Path(directory).resolve()) if directory is not None else None
+    return sdk.fork_session(session_id, directory=dir_str, up_to_message_id=up_to_message_id, title=title).session_id
+
+
+def delete_session(
+    session_id: str,
+    directory: str | os.PathLike[str] | None = None,
+) -> None:
+    """Delete a saved Claude session transcript from disk."""
+    sdk = cast(ACPSDK, _load_sdk())
+    dir_str = str(Path(directory).resolve()) if directory is not None else None
+    sdk.delete_session(session_id, directory=dir_str)

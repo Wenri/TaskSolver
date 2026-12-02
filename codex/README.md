@@ -210,12 +210,22 @@ created by reverting a thread in Codex 0.157.0:
 **thread ID**; the replacement rollout ID and a fork's root `session_id` are not aliases for
 that thread. History selects its newest rollout, with `session_meta.payload.id` as the
 metadata fallback for renamed files. Legacy metadata containing only `session_id` still works.
+`pycodex.list_sessions(home=..., cwd=...)` enumerates stored threads from disk.
+
+## ACP v1 driver (`pycodex.CodexACPDriver` / `ACPClient`)
+
+`pycodex.CodexACPDriver` (`pycodex.ACPClient`, `CodexModel.acp_client()` / `.acp_session()`) maps Codex's `app-server` JSON-RPC 2.0 protocol onto TaskSolver's ACP v1 + superset interface:
+
+- Translates `item/agentMessage/delta`, `item/reasoning/{textDelta,summaryTextDelta}`, `item/started` and `item/completed` (`CommandExecutionThreadItem`, `FileChangeThreadItem`, `McpToolCallThreadItem`, `WebSearchThreadItem`), `turn/plan/updated`, and `thread/tokenUsage/updated` into live ACP `SessionUpdate` events while recording authoritative `codex_turn` events in `WIRE_CAPTURE`.
+- Routes reverse-RPC `item/{commandExecution,fileChange,permissions}/requestApproval` to ACP `session/request_permission` and `item/tool/requestUserInput` / `mcpServer/elicitation/request` to `elicitation/create`.
+- Supports `session/{new,load,resume,list,fork,delete,set_mode,set_model,set_config_option,cancel}` (`turn/interrupt`) plus mid-turn `sess.steer(...)` (`turn/steer`).
 
 ## Verification
 
 Run the wrapper's offline checks from the TaskSolver root:
 
 ```bash
+pixi run python test_scripts/test_acp.py
 pixi run python test_scripts/test_codex_argv.py
 pixi run python test_scripts/test_codex_process.py
 pixi run python test_scripts/test_responses_decode.py

@@ -69,11 +69,12 @@ def extract_usage(events: Sequence[JSONObject]) -> JSONObject | None:
             cached = _count(u.get("inputCacheRead"))
             created = _count(u.get("inputCacheCreation"))
             output = _count(u.get("output"))
+            reasoning = _count(u.get("outputThinking") if "outputThinking" in u else u.get("reasoning"))
             return {
                 "input_tokens": other + cached + created,
                 "cached_input_tokens": cached,
                 "output_tokens": output,
-                "reasoning_output_tokens": 0,
+                "reasoning_output_tokens": reasoning,
                 "total_tokens": other + cached + created + output,
                 "raw": u,
             }

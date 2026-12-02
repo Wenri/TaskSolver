@@ -9,14 +9,14 @@ different Python (``uv run``'s venv interpreter) — so by default every server
 command is wrapped ``/usr/bin/env -u PYTHONHOME …`` (idempotent).
 """
 
-from wirecap.runtime.mcp import MCPServers, codex_config_flags, env_wrapped, normalize_server_spec
+from wirecap.runtime.mcp import MCPServers, codex_config_flags, env_wrapped_any, normalize_any_server_spec
 
 
 def mcp_flags(servers: MCPServers, unset_pythonhome: bool = True) -> list[str]:
-    """``-c mcp_servers.<name>=<TOML>`` flags for arbitrary ``{name: {command,
-    args, env}}`` specs, PYTHONHOME-unwrapped by default (see module docstring).
+    """``-c mcp_servers.<name>=<TOML>`` flags for arbitrary stdio or remote HTTP/SSE
+    MCP specs, PYTHONHOME-unwrapped by default (see module docstring).
     Server names must be bare TOML keys — enforced by the renderer."""
-    normalized = {name: (env_wrapped(spec) if unset_pythonhome
-                         else normalize_server_spec(spec))
+    normalized = {name: (env_wrapped_any(spec) if unset_pythonhome
+                         else normalize_any_server_spec(spec))
                   for name, spec in servers.items()}
     return codex_config_flags(normalized)

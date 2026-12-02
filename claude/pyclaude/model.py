@@ -6,7 +6,7 @@ import base64
 import copy
 import functools
 import tempfile
-from typing import Final, Unpack
+from typing import TYPE_CHECKING, Final, Unpack
 
 from wirecap.types import JSONObject
 from .types import AskOptions, MCPServers, Tools
@@ -15,6 +15,10 @@ from tasksolver.cli_backend import CLIPayload, CLIBackendModel
 from tasksolver.common import Question, TaskSpec, image_media_type
 
 from .client import ClaudeResponse, Session, ask_many
+
+if TYPE_CHECKING:
+    from wirecap.runtime.acp import ACPClientHandlers, PermissionPolicy
+    from .acp import ClaudeACPDriver
 
 
 class _DefaultTools:
@@ -147,6 +151,7 @@ class ClaudeAgentModel(CLIBackendModel[ClaudeResponse]):
         self.mcp_servers = mcp_servers
         self.allowed_tools = allowed_tools
         self.permission_mode = permission_mode
+        self._explicit_tools = not isinstance(tools, _DefaultTools)
         # Explicit tools separate availability from auto-approval.
         self.tools: Tools = allowed_tools if isinstance(tools, _DefaultTools) else tools
         self.extra_env = extra_env
@@ -206,3 +211,31 @@ class ClaudeAgentModel(CLIBackendModel[ClaudeResponse]):
         options: AskOptions = self._call_kwargs()
         options.update(kwargs)
         return Session(**options)
+
+    def acp_client(
+        self,
+        *,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> ClaudeACPDriver:
+        from .acp import ClaudeACPDriver
+
+        acp_tools: Tools = self.tools if (self.chat or self._explicit_tools) else None
+        return ClaudeACPDriver(
+            api_key=self.claude_key,
+            model=self.model,
+            workspace=self.workspace,
+            timeout=self.timeout or 300.0,
+            mcp_servers=self.mcp_servers,
+            tools=acp_tools,
+            allowed_tools=self.allowed_tools if self.chat else None,
+            permission_mode=mode or self.permission_mode,
+            extra_env=self.extra_env,
+            sdk_options=self.sdk_options,
+            thinking=self.thinking,
+            effort=self.thinking_depth,
+            system_prompt=self.system_prompt,
+            handlers=handlers,
+            permission_policy=permission_policy or "allow_once",
+        )

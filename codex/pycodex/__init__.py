@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from wirecap.runtime.workspace import ensure_git_workspace as ensure_git_workspace
+    from .acp import ACPClient as ACPClient, CodexACPDriver as CodexACPDriver
     from .client import (CodexResponse as CodexResponse, Session as Session, Usage as Usage,
                          ask as ask, ask_many as ask_many, continue_latest as continue_latest,
                          resume as resume)
@@ -31,9 +32,12 @@ if TYPE_CHECKING:
     from .model import CodexModel as CodexModel
     from .sdk import (CodexSDKResponse as CodexSDKResponse, SDKSession as SDKSession,
                       ask_many_sdk as ask_many_sdk, ask_sdk as ask_sdk)
-    from .sessions import latest_session_id as latest_session_id, read_transcript as read_transcript
+    from .sessions import (latest_session_id as latest_session_id,
+                           list_sessions as list_sessions, read_transcript as read_transcript)
 
 _LAZY = {
+    "ACPClient": ".acp",
+    "CodexACPDriver": ".acp",
     "ask": ".client",
     "ask_many": ".client",
     # Session is the first-class multi-turn object, mirroring pyagy's
@@ -53,6 +57,7 @@ _LAZY = {
     # codex's native session store (read-only), the pyagy.conversations counterpart
     "read_transcript": ".sessions",
     "latest_session_id": ".sessions",
+    "list_sessions": ".sessions",
     # MCP server registration (the pyagy.config counterpart): -c flag rendering
     # with the PYTHONHOME unwrap codex-spawned servers need
     "mcp_flags": ".config",
@@ -71,4 +76,4 @@ def __dir__() -> list[str]:
     return sorted(_LAZY)
 
 
-__all__ = ['CodexModel', 'CodexResponse', 'CodexSDKResponse', 'SDKSession', 'Session', 'Usage', 'ask', 'ask_many', 'ask_many_sdk', 'ask_sdk', 'continue_latest', 'ensure_git_workspace', 'latest_session_id', 'mcp_flags', 'read_transcript', 'resume']   # so `from pycodex import *` binds the lazy names
+__all__ = ['ACPClient', 'CodexACPDriver', 'CodexModel', 'CodexResponse', 'CodexSDKResponse', 'SDKSession', 'Session', 'Usage', 'ask', 'ask_many', 'ask_many_sdk', 'ask_sdk', 'continue_latest', 'ensure_git_workspace', 'latest_session_id', 'list_sessions', 'mcp_flags', 'read_transcript', 'resume']   # so `from pycodex import *` binds the lazy names

@@ -410,6 +410,10 @@ Images reach agy as PNG files (inside the workspace when one is set), named by a
 prompt tells the agent to open them with `read_file`. Smoke test:
 `pixi run python test_scripts/example_agy_backend.py`. Use `pyagy.Session` for multi-turn work.
 
+### ACP v1 driver (`pyagy.AgyACPDriver` / `ACPClient`)
+
+`vendor/agy` includes Antigravity's native ACP v1 stdio server (`agy acp`). `pyagy.AgyACPDriver` (`pyagy.ACPClient`, `AgyModel.acp_client()` / `.acp_session()`) launches the linked `vendor/agy --app_data_dir=... acp` host under `SubprocessACPDriver` with `libagy.so`'s capture books active (`genai_turn` JSONL capture) and `SystemMessageChannel` hooked (`sess.send_system_message(text)`). Unlike `--print` mode, `agy acp` accepts inline ACP `ImageContent` and `EmbeddedResource` blocks directly alongside modes (`agent`, `ask`, `plan`), model/thinking config options, permissions, elicitation, `session/load` replay, and `session/cancel`. Verified offline in `test_scripts/test_acp.py`.
+
 ### Chat mode (`AgyModel(chat=True)`)
 
 To use agy like a chat-completion call (e.g. as a judge on a subscription login), `chat=True`

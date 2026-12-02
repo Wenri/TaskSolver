@@ -32,6 +32,7 @@ The catalog names below live in `agy_process.books` (stdlib-pure), also lazily.
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
+    from .acp import ACPClient as ACPClient, AgyACPDriver as AgyACPDriver
     from ._term import strip_ansi as strip_ansi
     from .agy_process.books import (BOOKS as BOOKS, DERIVED_KINDS as DERIVED_KINDS,
                                     by_kind as by_kind, by_mech as by_mech,
@@ -67,6 +68,8 @@ if TYPE_CHECKING:
     from .model import AgyModel as AgyModel
 
 _LAZY = {
+    "ACPClient": ".acp",
+    "AgyACPDriver": ".acp",
     # high-level client (the end-user API); Session is the first-class object
     "Session": ".client",
     "ask": ".client",
@@ -120,7 +123,7 @@ _LAZY = {
     "by_kind": ".agy_process.books",
     "sync_capable": ".agy_process.books",
 }
-__all__ = ['Session', 'ask', 'ask_many', 'resume', 'continue_latest', 'AgyResponse', 'Usage', 'ToolSpec', 'ContextResource', 'RewriteRule', 'ACCOUNT_ENV', 'APP_DATA_DIR_ENV', 'DEDICATED_AUTH_MARKER', 'DEFAULT_APP_DATA_DIR', 'GLOBAL_APP_DATA_DIR', 'ISOLATED_AUTH_ENV', 'account_app_data_dir', 'is_isolated_auth', 'list_conversations', 'latest_conversation_id', 'read_transcript', 'ConversationInfo', 'trust_workspace', 'prepare_app_data_dir', 'prepare_scoped_home', 'seed_onboarding', 'AuthStatus', 'auth_status', 'enable_dedicated_auth', 'list_auth_stores', 'login', 'logout', 'use_shared_auth', 'AgyModel', 'ensure_git_workspace', 'strip_ansi', 'write_mcp_config', 'remove_mcp_config', 'write_mcp_servers', 'remove_mcp_servers', 'detect_config_path', 'BOOKS', 'DERIVED_KINDS', 'by_mech', 'enabled_books', 'by_kind', 'sync_capable']
+__all__ = ['ACPClient', 'AgyACPDriver', 'Session', 'ask', 'ask_many', 'resume', 'continue_latest', 'AgyResponse', 'Usage', 'ToolSpec', 'ContextResource', 'RewriteRule', 'ACCOUNT_ENV', 'APP_DATA_DIR_ENV', 'DEDICATED_AUTH_MARKER', 'DEFAULT_APP_DATA_DIR', 'GLOBAL_APP_DATA_DIR', 'ISOLATED_AUTH_ENV', 'account_app_data_dir', 'is_isolated_auth', 'list_conversations', 'latest_conversation_id', 'read_transcript', 'ConversationInfo', 'trust_workspace', 'prepare_app_data_dir', 'prepare_scoped_home', 'seed_onboarding', 'AuthStatus', 'auth_status', 'enable_dedicated_auth', 'list_auth_stores', 'login', 'logout', 'use_shared_auth', 'AgyModel', 'ensure_git_workspace', 'strip_ansi', 'write_mcp_config', 'remove_mcp_config', 'write_mcp_servers', 'remove_mcp_servers', 'detect_config_path', 'BOOKS', 'DERIVED_KINDS', 'by_mech', 'enabled_books', 'by_kind', 'sync_capable']
 
 
 def __getattr__(name: str) -> object:

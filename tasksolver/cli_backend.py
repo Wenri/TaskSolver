@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from typing import Literal, NotRequired, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, cast
 
 from wirecap.types import JSONObject
 
@@ -16,6 +16,11 @@ from loguru import logger
 
 from .common import ParsedAnswer, Question, ResponseMetadata, TaskSpec, TextContent, attach_response_metadata
 from .exceptions import GPTMaxTriesExceededException, GPTOutputParseException
+
+if TYPE_CHECKING:
+    from wirecap.runtime.acp import ACPBackendDriver, ACPClientHandlers, ACPMcpServer, PermissionPolicy
+    from wirecap.runtime.mcp import MCPServers
+    from .acp import TaskSolverACPSession
 
 class InlineImage(TypedDict):
     type: Literal["image"]
@@ -287,3 +292,70 @@ class CLIBackendModel[ResponseT: CLIResponse = CLIResponse]:
         q = self.task.first_question(question)
         return self.rough_guess(q, max_tokens=max_tokens, max_tries=max_tries, query_id=query_id,
                                 verbose=verbose, **kwargs)
+
+    # --- ACP v1 + TaskSolver superset hooks -----------------------------------
+    def _default_acp_session_id(self) -> str | None:
+        return None
+
+    def acp_client(
+        self,
+        *,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> ACPBackendDriver:
+        from .acp import DirectModelACPDriver
+
+        _ = mode
+        return DirectModelACPDriver(
+            self,
+            model_name=self.model,
+            workspace=self.workspace,
+            handlers=handlers,
+            permission_policy=permission_policy or "allow_once",
+        )
+
+    def acp_session(
+        self,
+        *,
+        cwd: str | None = None,
+        session_id: str | None = None,
+        load: bool = False,
+        additional_directories: Sequence[str] = (),
+        mcp_servers: MCPServers | Sequence[ACPMcpServer] | None = None,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> TaskSolverACPSession:
+        from .acp import TaskSolverACPSession
+
+        driver = self.acp_client(
+            handlers=handlers,
+            permission_policy=permission_policy,
+            mode=mode,
+        )
+        sid = session_id if session_id is not None else self._default_acp_session_id()
+        target_cwd = cwd or self.workspace
+        if sid:
+            if load:
+                sess = driver.load_session(
+                    sid,
+                    target_cwd,
+                    additional_directories=additional_directories,
+                    mcp_servers=mcp_servers,
+                )
+            else:
+                sess = driver.resume_session(
+                    sid,
+                    target_cwd,
+                    additional_directories=additional_directories,
+                    mcp_servers=mcp_servers,
+                )
+        else:
+            sess = driver.new_session(
+                target_cwd,
+                additional_directories=additional_directories,
+                mcp_servers=mcp_servers,
+            )
+        sess._owns_driver = True
+        return TaskSolverACPSession.wrap(sess, task=self.task, backend_label=self.backend_label)

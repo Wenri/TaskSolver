@@ -86,6 +86,24 @@ def latest_session_id(home: PathInput | None = None, cwd: PathInput | None = Non
     return latest
 
 
+def list_sessions(home: PathInput | None = None, cwd: PathInput | None = None) -> list[JSONObject]:
+    """Live sessions in newest-first order: ``[{"session_id", "cwd", "session_dir"}]``."""
+    want = os.path.realpath(cwd) if cwd else None
+    items = list(load_index(home).items())
+    items.reverse()
+    out: list[JSONObject] = []
+    for sid, entry in items:
+        work_dir = _text(entry.get("workDir"))
+        if want and os.path.realpath(work_dir) != want:
+            continue
+        out.append({
+            "session_id": sid,
+            "cwd": work_dir,
+            "session_dir": entry.get("sessionDir"),
+        })
+    return out
+
+
 def find_session_dir(session_id: str | None, home: PathInput | None = None) -> str | None:
     """The on-disk session dir for ``session_id``, or None. The index's recorded ``sessionDir``
     wins when it exists (it is absolute); a relocated store (the harness archives task homes)

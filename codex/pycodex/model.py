@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from typing import Final, Protocol, Unpack, cast
+from typing import TYPE_CHECKING, Final, Protocol, Unpack, cast
 
+from wirecap.runtime.acp import ACPClientHandlers, PermissionPolicy
 from wirecap.runtime.mcp import MCPServers
 from wirecap.types import JSONObject
 from openai_codex._inputs import RunInput
@@ -35,6 +36,9 @@ from tasksolver.common import TaskSpec
 from .client import (AskOptions, CodexResponse, Session, SessionOptions,
                      ask_many as _codex_ask_many)
 from .sdk import CodexSDKResponse, SDKSession, ask_many_sdk
+
+if TYPE_CHECKING:
+    from .acp import CodexACPDriver
 
 #: app-server config overrides for chat mode. With them (and :data:`CHAT_ENV`) the captured
 #: Responses request carries ``tools: []``, empty ``instructions`` and only the user message
@@ -149,6 +153,14 @@ class CodexModel(CLIBackendModel[CodexResponse]):
                           timed_out=r.timed_out, turns=r.turns,
                           sdk_result=sdk_response.sdk_result,
                           explicit_reasoning_output=sdk_response.explicit_reasoning_output)
+        else:
+            reasoning = "\n\n".join(
+                think for t in r.turns
+                if isinstance(think := t.get("reasoning"), str) and think
+            )
+            result.update(session_id=r.session_id, capture_path=r.capture_path,
+                          timed_out=r.timed_out, turns=r.turns,
+                          explicit_reasoning_output=reasoning or None)
         return result
 
     def _chat_violations(self, r: CodexResponse) -> list[str]:
@@ -201,6 +213,10 @@ class CodexModel(CLIBackendModel[CodexResponse]):
             kw["extra_env"] = {**CHAT_ENV, **(kw.get("extra_env") or {})}
             # the capture would keep every request (images included) in the workspace
             kw.setdefault("capture", False)
+        elif self.system_prompt and self.transport == "sdk":
+            thread_nonchat: ThreadOptions = {**(kw.get("thread_options") or {})}
+            thread_nonchat.setdefault("developer_instructions", self.system_prompt)
+            kw["thread_options"] = thread_nonchat
         if effort and self.transport == "sdk":
             kw["turn_options"] = {"effort": effort, **(kw.get("turn_options") or {})}
         return kw
@@ -226,3 +242,27 @@ class CodexModel(CLIBackendModel[CodexResponse]):
         options.pop("turn_options", None)
         options.update(kwargs)
         return SDKSession(**cast(SDKSessionOptions, options))
+
+    def acp_client(
+        self,
+        *,
+        handlers: ACPClientHandlers | None = None,
+        permission_policy: PermissionPolicy | None = None,
+        mode: str | None = None,
+    ) -> CodexACPDriver:
+        """Create an ACP v1 client (:class:`CodexACPDriver`) adapting ``codex app-server``."""
+        from .acp import CodexACPDriver
+
+        return CodexACPDriver(
+            api_key=self.api_key,
+            model=self.model,
+            workspace=self.workspace,
+            timeout=self.timeout,
+            mcp_servers=self.mcp_servers,
+            codex_home=self.codex_home,
+            system_prompt=self.system_prompt,
+            handlers=handlers,
+            permission_policy=permission_policy or "allow_once",
+            mode=mode or "default",
+            effort=self.effort,
+        )

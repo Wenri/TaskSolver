@@ -113,6 +113,7 @@ From the TaskSolver checkout, these checks run without provider credentials or m
 pixi run typecheck
 
 # SDKs, unbundled Claude runtime and chat behavior
+pixi run python test_scripts/test_acp.py
 pixi run python test_scripts/test_claude_sdk.py
 pixi run python test_scripts/test_claude_bundle.py
 pixi run python test_scripts/test_claude_decode.py
@@ -374,6 +375,32 @@ Both adapters keep TaskSolver's parsing retries and four-tuple return contract.
 SDK sessions expose conversation IDs for resuming later turns. Tool permissions
 are configurable; SDK configuration and session behavior are described in each
 backend README.
+
+## Agent Client Protocol (ACP v1) superset
+
+`tasksolver.acp` and `wirecap.runtime.acp` provide a complete **Agent Client Protocol (ACP v1)** client, session, host-capability, and NDJSON server stack across every backend, enriched with TaskSolver's `TaskSpec` parse retries and `wirecap` telemetry:
+
+- **Native & adapted ACP drivers**: `pyagy.AgyACPDriver` (`agy acp`), `pykimi.KimiACPDriver` (`kimi acp`), `pycodex.CodexACPDriver` (`codex app-server`), `pyclaude.ClaudeACPDriver` (`ClaudeSDKClient` persistent session actor), and `tasksolver.acp.DirectModelACPDriver` (HTTP & local VLM models) all implement `ACPBackendDriver`.
+- **Stateful ACP + `TaskSpec` sessions**: `with agent.acp_session() as sess:` supports full ACP v1 (`prompt`, `prompt_stream`, `cancel`, `set_mode`, `set_model`, `set_config_option`, `fork`, `delete`, `replayed_updates` via `load=True`), multimodal `Question.to_acp_blocks()` / `from_acp_blocks()`, reverse-RPC host handlers (`session/request_permission`, `elicitation/create`, `fs/read_text_file`, `fs/write_text_file`, `terminal/*`), plus `sess.run_once(question)` / `sess.rough_guess(question)` returning TaskSolver's canonical 4-tuple `(parsed_answer, raw_response, metadata, payload)` alongside `ACPTurnResult` (`usage`, `total_cost_usd`, `explicit_reasoning_output`, `turns`), Codex `sess.steer(...)`, and Antigravity `sess.send_system_message(...)`.
+- **Stdio ACP v1 server**: `pixi run python -m tasksolver.acp --model claude-code` (or `agent.acp_server().serve_forever()`) exposes any TaskSolver backend as a wire-compliant NDJSON ACP v1 agent server. Tests: `test_scripts/test_acp.py`.
+
+```python
+from tasksolver.agent import Agent
+from tasksolver.common import Question
+
+agent = Agent(None, my_task, vision_model="claude-code-sonnet-4-6", workspace=".")
+with agent.acp_session(permission_policy="allow_once") as sess:
+    # Full ACP v1 streaming updates + TaskSpec parse-retry 4-tuple:
+    parsed, raw, meta, payload = sess.run_once(Question(["Inspect the repo and return the count."]))
+    # Or raw ACP v1 prompt / streaming turn:
+    turn = sess.prompt("Now summarize how tests are organized.")
+    print(turn.text, turn.usage.total_tokens, turn.total_cost_usd)
+```
+
+```bash
+# Serve any TaskSolver backend over stdio NDJSON to external ACP v1 clients (Zed, JetBrains, Neovim, ...):
+pixi run python -m tasksolver.acp --model codex --workspace .
+```
 
 ## Task skills
 
