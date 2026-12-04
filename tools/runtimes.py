@@ -104,10 +104,18 @@ class Tree:
     hooks: tuple[tuple[Hook, ...], ...] = ()
 
 
-# Kimi Code's emit sites (kimi/README.md): the request path, agent/loop/loopService.ts
-# (agent/loop/requester.ts in 2.5.0–2.6.x, agent/llmRequester/llmRequesterService.ts before 2.5.0),
-# and the wire journal.
+# Kimi Code's emit sites (kimi/README.md): the request path, agent/loop/requestObservation.ts
+# (agent/loop/loopService.ts in 2.7.0–2.8.x, agent/loop/requester.ts in 2.5.0–2.6.x,
+# agent/llmRequester/llmRequesterService.ts before 2.5.0), and the wire journal.
 _KIMI_HOOKS: Final = (
+    (
+        Hook(r"import \{ createHash \} from 'node:crypto';",
+             "import { wiretapEmitAttempt, wiretapEmitRunEvent } from '#/wiretap/wiretap';"),
+        Hook(r"(?P<indent>\s*)this\.observer\.recordAttempt\(this, (?P<attempt>\w+), info\.appliedRecoveries\);",
+             "{indent}wiretapEmitAttempt(this.context, {attempt});"),
+        Hook(r"(?P<indent>\s*)this\.observer\.reportEvent\(this, (?P<event>\w+), this\.infiniteRetry\);",
+             "{indent}wiretapEmitRunEvent({event}, this.context.model.spec.name);"),
+    ),
     (
         Hook(r"import \{ AgentLoopRequestObserver \} from '\./requestObservation';",
              "import { wiretapEmitAttempt, wiretapEmitRunEvent } from '#/wiretap/wiretap';"),

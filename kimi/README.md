@@ -31,12 +31,14 @@ A new self-contained emitter `packages/agent-core-v2/src/wiretap/wiretap.ts` (lo
 from `$WIRE_NODE_ADDON` when `WIRE_ENABLE` is set; self-initializing on first import; emits are
 no-op-safe) plus **three one-line emit sites**:
 
-- `agent/loop/loopService.ts` (`AgentLoopService.generateCoreRequest`, `agent/loop/requester.ts` in
+- `agent/loop/requestObservation.ts` (`AgentRequestObservation.attempt`/`.event`, which the core
+  loop's `onAttempt`/`onEvent` callbacks call; `AgentLoopService.generateCoreRequest`'s own
+  callbacks in `agent/loop/loopService.ts` in 2.7.0–2.8.x, `agent/loop/requester.ts` in
   2.5.0–2.6.x, `agent/llmRequester/llmRequesterService.ts` before 2.5.0) — after
-  `this.observer.recordAttempt(observation, attemptRequest, appliedRecoveries)` in `onAttempt` →
+  `this.observer.recordAttempt(this, request, info.appliedRecoveries)` →
   `kimi_request` per attempt (the full normalized systemPrompt + tools + messages via
-  `wiretapEmitAttempt`, reading `model.spec.name` in 2.7+ or `model.name` in ≤ 2.6.x); after
-  `this.observer.reportEvent(...)` in `onEvent` → `kimi_event` per
+  `wiretapEmitAttempt` on the observation's `context`, reading `model.spec.name` in 2.7+ or
+  `model.name` in ≤ 2.6.x); after `this.observer.reportEvent(...)` → `kimi_event` per
   `LlmRunEvent` (`part`/`usage`/`timing`/`finish` via `wiretapEmitRunEvent`: a `part` for each
   `llm.delta.part`, named `llm.streaming.part` before 2.8.0, and the rest from the `done` outcome
   of `llm.ended`).
@@ -56,8 +58,9 @@ The emit sites are also declared as hooks (`_KIMI_HOOKS` in `tools/runtimes.py`:
 anchor line that places it). When upstream moves or rewrites the code around them within a file or
 across a file rename (as 2.5.0 did), the conflicted file takes the new release's copy with the
 hooks re-inserted, provided each anchor matches exactly one line; folding a hooked file into an
-existing file (as 2.7.0 folded `requester.ts` into `loopService.ts`) or any other conflict is
-named to fix by hand. So an emit site changed here must change its hook too, and
+existing file (as 2.7.0 folded `requester.ts` into `loopService.ts`), moving the hooked code into
+another file (as 2.9.0 moved the callbacks' observation into `requestObservation.ts`, leaving
+`loopService.ts` with upstream's copy) or any other conflict is named to fix by hand. So an emit site changed here must change its hook too, and
 `test_kimi_capture.py` is the proof either way. `pnpm-lock.yaml` comes from upstream (the build
 installs with `--frozen-lockfile`). Then run `pixi reinstall --locked tasksolver`, which rebuilds
 the bundle and addon.

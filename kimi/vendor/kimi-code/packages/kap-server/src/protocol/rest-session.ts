@@ -10,6 +10,7 @@ import {
 
 import { ErrorCode } from './error-codes';
 import { pendingInteractionSchema } from './interaction';
+import { deleteSessionWorktreeOutcomeSchema } from './rest-worktree';
 import {
   creationOnlyProfileSchema,
   sessionActivitySchema,
@@ -331,6 +332,22 @@ export type UpdateSessionRequest = z.infer<typeof updateSessionRequestSchema>;
 export const updateSessionResponseSchema = updateSessionProfileResponseSchema;
 export type UpdateSessionResponse = z.infer<typeof updateSessionResponseSchema>;
 
+export type SessionAction =
+  | 'fork'
+  | 'compact'
+  | 'undo'
+  | 'cancel'
+  | 'wait'
+  | 'continue'
+  | 'btw'
+  | 'predict-prompt'
+  | 'cancel-prompt-prediction'
+  | 'restore'
+  | 'archive'
+  | 'delete'
+  | 'reload'
+  | 'takeover';
+
 export const forkSessionRequestSchema = sessionForkSchema;
 export type ForkSessionRequest = z.infer<typeof forkSessionRequestSchema>;
 
@@ -386,11 +403,13 @@ export const cancelPromptPredictionResponseSchema = z.object({
 });
 export type CancelPromptPredictionResponse = z.infer<typeof cancelPromptPredictionResponseSchema>;
 
+export const compactSessionBodySchema = z.object({
+  instruction: z.string().optional(),
+});
+
 export const compactSessionRequestSchema = z.preprocess(
   (value) => value === undefined ? {} : value,
-  z.object({
-    instruction: z.string().optional(),
-  }),
+  compactSessionBodySchema,
 );
 export type CompactSessionRequest = z.infer<typeof compactSessionRequestSchema>;
 
@@ -408,6 +427,15 @@ export const undoSessionResponseSchema = z.object({
 });
 export type UndoSessionResponse = z.infer<typeof undoSessionResponseSchema>;
 
+export const undoUnavailableDataSchema = z.object({
+  reason: z.enum(['empty', 'compaction_boundary', 'insufficient']),
+  requested_count: z.number().int().nonnegative(),
+  undoable_count: z.number().int().nonnegative(),
+  requestedCount: z.number().int().nonnegative().meta({ deprecated: true }),
+  undoableCount: z.number().int().nonnegative().meta({ deprecated: true }),
+});
+export type UndoUnavailableData = z.infer<typeof undoUnavailableDataSchema>;
+
 export const archiveSessionResponseSchema = z.object({
   archived: z.literal(true),
 });
@@ -423,6 +451,7 @@ export type RestoreSessionResponse = z.infer<typeof restoreSessionResponseSchema
 
 export const deleteSessionResponseSchema = z.object({
   deleted: z.literal(true),
+  worktree: deleteSessionWorktreeOutcomeSchema.optional(),
 });
 export type DeleteSessionResponse = z.infer<typeof deleteSessionResponseSchema>;
 

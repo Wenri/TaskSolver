@@ -1,8 +1,11 @@
 import { registerEvent2Class } from '#/app/event/event2';
 import type { PromptOrigin } from '#/agent/contextMemory/types';
-import type { AgentLLMRequestSource } from '#/agent/loop/requesterContract';
+import type { AgentLLMRequestSource } from '#/agent/usage/usage';
 import { TurnStepCompleted } from '#/agent/loop/turnEvents';
 import { TurnEnded, TurnPrompt } from '#/agent/loop/turnOps';
+import type { LlmResolver } from '@moonshot-ai/core/llm/policy/resolver';
+import type { LlmRequest } from '@moonshot-ai/core/llm/request';
+import { requestSourceOf } from './requesterContract';
 import type { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import {
@@ -41,10 +44,13 @@ export type TurnTrigger =
 
 export type StepReason = 'turn_start' | 'tool_results' | 'compact';
 
+export type SessionMode = 'interactive' | 'non_interactive';
+
 export interface RequestMetadata {
   readonly agentRole: AgentRole;
   readonly turnTrigger?: TurnTrigger;
   readonly stepReason?: StepReason;
+  readonly sessionMode: SessionMode;
   readonly userInputId?: string;
   readonly parentRequestId?: string;
 }
@@ -104,12 +110,34 @@ export function requestMetadataHeaders(metadata: RequestMetadata): Record<string
       agent_role: metadata.agentRole,
       turn_trigger: metadata.turnTrigger,
       step_reason: metadata.stepReason,
+      session_mode: metadata.sessionMode,
       user_input_id: metadata.userInputId,
       parent_request_id: metadata.parentRequestId,
     }).replaceAll(
       /[\u007F-\uFFFF]/g,
       (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
     ),
+  };
+}
+
+export function createRequestMetadataResolver(
+  tracker: RequestMetadataTracker,
+  enabled: (request: LlmRequest) => boolean,
+): LlmResolver {
+  return {
+    id: 'agent-request-metadata',
+    resolve: async (request) => {
+      if (!enabled(request)) return request;
+      await tracker.ready;
+      const headers = requestMetadataHeaders(tracker.resolve(requestSourceOf(request.attributes)));
+      return {
+        ...request,
+        endpoint: {
+          ...request.endpoint,
+          headers: { ...request.endpoint?.headers, ...headers },
+        },
+      };
+    },
   };
 }
 
@@ -126,10 +154,12 @@ interface AttributionState {
 
 export class RequestMetadataTracker {
   private state: AttributionState = {};
+  readonly ready: Promise<unknown>;
 
   constructor(
     private readonly scopeContext: IAgentScopeContext,
     dispatcher: IEventDispatcher,
+    private readonly sessionMode: SessionMode,
     private readonly attribution?: ISessionRequestAttributionService,
   ) {
     const participant = {
@@ -200,8 +230,11 @@ export class RequestMetadataTracker {
     };
     if (dispatcher.restorePhase === 'new') {
       dispatcher.attach(participant);
+      this.ready = Promise.resolve();
     } else if (dispatcher.restorePhase !== 'failed') {
-      void dispatcher.attachLate(participant).catch(() => {});
+      this.ready = dispatcher.attachLate(participant).catch(() => {});
+    } else {
+      this.ready = Promise.resolve();
     }
   }
 
@@ -222,6 +255,7 @@ export class RequestMetadataTracker {
           ? (activeTurn?.turnTrigger ?? 'user')
           : undefined,
       stepReason: turn ? activeTurn?.stepReason : compact ? 'compact' : undefined,
+      sessionMode: this.sessionMode,
       userInputId: this.state.userInputId ?? recorded?.userInputId ?? forkedUserInputId,
       parentRequestId:
         agentRole === 'main' || agentRole === 'btw'

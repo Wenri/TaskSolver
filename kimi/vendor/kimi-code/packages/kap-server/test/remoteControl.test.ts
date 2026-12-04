@@ -1142,7 +1142,10 @@ describe('oauth logout remote-control cleanup', () => {
   it('serializes concurrent Kimi logouts so repeated logout stays idempotent', async () => {
     const events: string[] = [];
     const remoteControl = {
-      status: () => ({ enabled: false, state: 'off' }),
+      status: () => {
+        events.push('status');
+        return { enabled: false, state: 'off' };
+      },
     } as unknown as RemoteControlManager;
     const remoteControlDevices = {
       clear: () => {
@@ -1152,12 +1155,17 @@ describe('oauth logout remote-control cleanup', () => {
     };
     let logouts = 0;
     let resolveFirst!: () => void;
+    let markFirstLogoutHeld!: () => void;
+    const firstLogoutHeld = new Promise<void>((resolve) => {
+      markFirstLogoutHeld = resolve;
+    });
     const post = await logoutHandler(remoteControl, remoteControlDevices, async (provider) => {
       logouts += 1;
       events.push(`logout:${logouts}`);
       if (logouts === 1) {
         await new Promise<void>((resolve) => {
           resolveFirst = resolve;
+          markFirstLogoutHeld();
         });
       }
       return { logged_out: true, provider: provider ?? 'managed:kimi-code' };
@@ -1169,14 +1177,23 @@ describe('oauth logout remote-control cleanup', () => {
     const second = post({ provider: 'managed:kimi-code' }) as Promise<
       Envelope<{ logged_out: true }>
     >;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(events).toEqual(['clear', 'logout:1']);
+    await firstLogoutHeld;
+    expect(events).toEqual(['status', 'clear', 'logout:1']);
     resolveFirst();
     const [firstPayload, secondPayload] = await Promise.all([first, second]);
 
     expect(firstPayload.code).toBe(0);
     expect(secondPayload.code).toBe(0);
-    expect(events).toEqual(['clear', 'logout:1', 'clear', 'clear', 'logout:2', 'clear']);
+    expect(events).toEqual([
+      'status',
+      'clear',
+      'logout:1',
+      'clear',
+      'status',
+      'clear',
+      'logout:2',
+      'clear',
+    ]);
   });
 
   it('deactivates a lock held by another process before clearing OAuth credentials', async () => {
@@ -1415,6 +1432,184 @@ describe('oauth logout remote-control cleanup', () => {
     expect(payload.code).toBe(0);
     expect(disableAttempts).toBe(0);
     await waitFor(async () => disableAttempts === 3, 10000);
+  });
+});
+
+describe('oauth workspace switch remote-control cleanup', () => {
+  type SwitchWorkspaceResult =
+    | {
+        kind: 'ok';
+        provider: string;
+        target: { kind: 'personal' } | { kind: 'business'; business_id: string };
+      }
+    | {
+        kind: 'error';
+        message: string;
+        status?: number;
+        error_code?: string;
+      };
+
+  function switchWorkspaceHandler(
+    remoteControl: RemoteControlManager,
+    remoteControlDevices: Pick<RemoteControlDeviceClient, 'clear' | 'deactivateDevice'>,
+    switchManagedWorkspace: (
+      target: { kind: 'personal' } | { kind: 'business'; business_id: string },
+      provider?: string,
+    ) => Promise<SwitchWorkspaceResult>,
+  ): (body: {
+    provider?: string;
+    target: { kind: 'personal' } | { kind: 'business'; business_id: string };
+  }) => Promise<unknown> {
+    let handler:
+      | ((
+          req: {
+            id: string;
+            body: {
+              provider?: string;
+              target: { kind: 'personal' } | { kind: 'business'; business_id: string };
+            };
+          },
+          reply: { send(payload: unknown): unknown },
+        ) => Promise<void>)
+      | undefined;
+    const app = {
+      get: () => {},
+      delete: () => {},
+      post: (path: string, _options: unknown, next: unknown) => {
+        if (path === '/oauth/workspaces/switch') handler = next as typeof handler;
+      },
+    };
+    const core = {
+      accessor: {
+        get: (token: unknown) => (token === IOAuthService ? { switchManagedWorkspace } : undefined),
+      },
+    } as unknown as Scope;
+    registerOAuthRoutes(app as never, core, remoteControl, remoteControlDevices, '/nonexistent');
+    return async (body) => {
+      let payload: unknown;
+      await handler!(
+        { id: 'req-1', body },
+        {
+          send: (value) => {
+            payload = value;
+          },
+        },
+      );
+      return payload;
+    };
+  }
+
+  it('clears cached cloud sessions on successful workspace switch without disabling remote control', async () => {
+    const events: string[] = [];
+    const disable = vi.fn(async () => ({ enabled: false, state: 'off' as const }));
+    const remoteControl = {
+      status: () => ({ enabled: true, state: 'on' }),
+      disable,
+    } as unknown as RemoteControlManager;
+    const remoteControlDevices = {
+      clear: vi.fn(() => {
+        events.push('clear');
+      }),
+      deactivateDevice: async () => {},
+    };
+    const post = switchWorkspaceHandler(
+      remoteControl,
+      remoteControlDevices,
+      async (target, provider) => {
+        events.push('switch');
+        return {
+          kind: 'ok',
+          provider: provider ?? KIMI_CODE_PROVIDER_NAME,
+          target,
+        };
+      },
+    );
+
+    const payload = (await post({
+      provider: KIMI_CODE_PROVIDER_NAME,
+      target: { kind: 'business', business_id: 'biz_01' },
+    })) as Envelope<SwitchWorkspaceResult>;
+
+    expect(payload.code).toBe(0);
+    expect(payload.data).toEqual({
+      kind: 'ok',
+      provider: KIMI_CODE_PROVIDER_NAME,
+      target: { kind: 'business', business_id: 'biz_01' },
+    });
+    expect(events).toEqual(['switch', 'clear']);
+    expect(remoteControlDevices.clear).toHaveBeenCalledTimes(1);
+    expect(disable).not.toHaveBeenCalled();
+  });
+
+  it('clears cached cloud sessions on membership revocation without disabling remote control', async () => {
+    for (const errorCode of ['REASON_BUSINESS_MEMBER_REMOVED', 'REASON_BUSINESS_MEMBER_DISABLED']) {
+      const disable = vi.fn(async () => ({ enabled: false, state: 'off' as const }));
+      const remoteControl = {
+        status: () => ({ enabled: true, state: 'on' }),
+        disable,
+      } as unknown as RemoteControlManager;
+      const clear = vi.fn();
+      const post = switchWorkspaceHandler(
+        remoteControl,
+        { clear, deactivateDevice: async () => {} },
+        async () => ({
+          kind: 'error',
+          status: 401,
+          error_code: errorCode,
+          message: 'Removed from business workspace.',
+        }),
+      );
+
+      const payload = (await post({
+        provider: KIMI_CODE_PROVIDER_NAME,
+        target: { kind: 'personal' },
+      })) as Envelope<SwitchWorkspaceResult>;
+
+      expect(payload.code).toBe(0);
+      expect(payload.data).toEqual({
+        kind: 'error',
+        status: 401,
+        error_code: errorCode,
+        message: 'Removed from business workspace.',
+      });
+      expect(clear).toHaveBeenCalledTimes(1);
+      expect(disable).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not clear cached cloud sessions on non-revocation workspace switch errors', async () => {
+    const errors: SwitchWorkspaceResult[] = [
+      { kind: 'error', message: 'Network error' },
+      {
+        kind: 'error',
+        status: 503,
+        error_code: 'temporarily_unavailable',
+        message: 'Service temporarily unavailable.',
+      },
+    ];
+    for (const failure of errors) {
+      const disable = vi.fn(async () => ({ enabled: false, state: 'off' as const }));
+      const remoteControl = {
+        status: () => ({ enabled: true, state: 'on' }),
+        disable,
+      } as unknown as RemoteControlManager;
+      const clear = vi.fn();
+      const post = switchWorkspaceHandler(
+        remoteControl,
+        { clear, deactivateDevice: async () => {} },
+        async () => failure,
+      );
+
+      const payload = (await post({
+        provider: KIMI_CODE_PROVIDER_NAME,
+        target: { kind: 'business', business_id: 'biz_01' },
+      })) as Envelope<SwitchWorkspaceResult>;
+
+      expect(payload.code).toBe(0);
+      expect(payload.data).toEqual(failure);
+      expect(clear).not.toHaveBeenCalled();
+      expect(disable).not.toHaveBeenCalled();
+    }
   });
 });
 

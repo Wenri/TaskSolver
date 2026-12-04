@@ -381,7 +381,7 @@ class HookTests(unittest.TestCase):
             "  }\n"
             "}\n"
         )
-        hooked = runtimes.apply_hooks(runtimes._KIMI_HOOKS[1], source)
+        hooked = runtimes.apply_hooks(runtimes._KIMI_HOOKS[2], source)
         self.assertIsNotNone(hooked)
         assert hooked is not None
         lines = hooked.splitlines()
@@ -397,7 +397,7 @@ class HookTests(unittest.TestCase):
             lines[lines.index("        this.observer.reportEvent(observation, event, recoveryLedger, this.infiniteRetryEnabled);") + 1],
             "        wiretapEmitRunEvent(event, resolved.model.name);",
         )
-        self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[1], hooked))
+        self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[2], hooked))
 
     def test_kimi_2_7_loop_service_hooks_place_attempt_and_run_event_emits(self) -> None:
         source = (
@@ -415,7 +415,7 @@ class HookTests(unittest.TestCase):
             "  }\n"
             "}\n"
         )
-        hooked = runtimes.apply_hooks(runtimes._KIMI_HOOKS[0], source)
+        hooked = runtimes.apply_hooks(runtimes._KIMI_HOOKS[1], source)
         self.assertIsNotNone(hooked)
         assert hooked is not None
         lines = hooked.splitlines()
@@ -430,6 +430,41 @@ class HookTests(unittest.TestCase):
         self.assertEqual(
             lines[lines.index("        this.observer.reportEvent(observation, event, this.infiniteRetryEnabled);") + 1],
             "        wiretapEmitRunEvent(event, resolved.model.spec.name);",
+        )
+        self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[1], hooked))
+
+    def test_kimi_2_9_request_observation_hooks_place_attempt_and_run_event_emits(self) -> None:
+        # 2.9.0 moved the per-attempt and per-event observation out of loopService.ts into
+        # AgentRequestObservation, which the core loop's onAttempt/onEvent callbacks call.
+        source = (
+            "import { createHash } from 'node:crypto';\n"
+            "export class AgentRequestObservation implements LoopLlmRunObservation {\n"
+            "  constructor(private readonly observer: AgentLoopRequestObserver,\n"
+            "              readonly context: ResolvedRequestContext, private readonly infiniteRetry: boolean) {}\n"
+            "  attempt(request: LlmRequest, info: { readonly appliedRecoveries: readonly LlmRecoveryRecord[] }): void {\n"
+            "    this.observer.recordAttempt(this, request, info.appliedRecoveries);\n"
+            "  }\n"
+            "  event(event: LlmRunEvent): void {\n"
+            "    this.observer.reportEvent(this, event, this.infiniteRetry);\n"
+            "  }\n"
+            "}\n"
+        )
+        self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[1], source), "2.8 hooks must not place here")
+        hooked = runtimes.apply_hooks(runtimes._KIMI_HOOKS[0], source)
+        self.assertIsNotNone(hooked)
+        assert hooked is not None
+        lines = hooked.splitlines()
+        self.assertEqual(
+            lines[lines.index("import { createHash } from 'node:crypto';") + 1],
+            "import { wiretapEmitAttempt, wiretapEmitRunEvent } from '#/wiretap/wiretap';",
+        )
+        self.assertEqual(
+            lines[lines.index("    this.observer.recordAttempt(this, request, info.appliedRecoveries);") + 1],
+            "    wiretapEmitAttempt(this.context, request);",
+        )
+        self.assertEqual(
+            lines[lines.index("    this.observer.reportEvent(this, event, this.infiniteRetry);") + 1],
+            "    wiretapEmitRunEvent(event, this.context.model.spec.name);",
         )
         self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[0], hooked))
 
