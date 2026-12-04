@@ -27,6 +27,7 @@ class LocalAPI:
         self.marker = marker
         self.permission_requested = threading.Event()
         self.requests: list[str] = []
+        self.titles = 0
         self.started = {name: threading.Event() for name in ("SDK_DELAYED", "HUMAN_DELAYED")}
         self.release = {name: threading.Event() for name in self.started}
         owner = self
@@ -59,10 +60,25 @@ class LocalAPI:
         self.server.server_close()
         self.thread.join(timeout=2)
 
+    @staticmethod
+    def session_title_request(request: JSONObject) -> bool:
+        """Claude Code's session-title side request (2.1.337+): a structured reply holding only a title."""
+        output = json_object(request.get("output_config") or {})
+        reply = json_object(output.get("format") or {})
+        schema = json_object(reply.get("schema") or {})
+        return reply.get("type") == "json_schema" and set(json_object(schema.get("properties") or {})) == {"title"}
+
     def respond(self, handler: BaseHTTPRequestHandler) -> None:
         request = json_loads_object(handler.rfile.read(int(handler.headers.get("Content-Length", "0"))))
         if "/count_tokens" in handler.path:
             self.send(handler, b'{"input_tokens":8}', "application/json")
+            return
+        if self.session_title_request(request):
+            # Claude Code names a fresh session from its first prompt in a side request, and asks
+            # again on later prompts after an unusable reply. It is no turn: answer at once, without
+            # the turn gates, with a usable title and no usage, which the turn's result would add.
+            self.titles += 1
+            self.reply(handler, request, json.dumps({"title": "Loopback bridge session"}), None, (0, 0))
             return
         messages = json_array(request.get("messages", []))
         text = ""
@@ -101,12 +117,17 @@ class LocalAPI:
                 self.permission_requested.set()
                 tool_input = {"command": "printf approved > " + shlex.quote(str(self.marker)),
                               "description": "Write the temporary offline test marker"}
+        self.reply(handler, request, answer, tool_input, (8, 5))
+
+    def reply(self, handler: BaseHTTPRequestHandler, request: JSONObject, answer: str,
+              tool_input: JSONObject | None, usage: tuple[int, int]) -> None:
+        input_tokens, output_tokens = usage
         message: JSONObject = {
             "id": "msg_local_fixture", "type": "message", "role": "assistant",
             "model": request.get("model", "claude-sonnet-4-6"),
             "content": [{"type": "text", "text": answer}],
             "stop_reason": "end_turn", "stop_sequence": None,
-            "usage": {"input_tokens": 8, "output_tokens": 5},
+            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
         }
         if tool_input is not None:
             message["content"] = [{"type": "tool_use", "id": "tool_local_write", "name": "Bash", "input": tool_input}]
@@ -116,12 +137,12 @@ class LocalAPI:
             return
         events: list[JSONObject] = [
             {"type": "message_start", "message": {**message, "content": [], "stop_reason": None,
-                                                  "usage": {"input_tokens": 8, "output_tokens": 0}}},
+                                                  "usage": {"input_tokens": input_tokens, "output_tokens": 0}}},
             {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
             {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}},
             {"type": "content_block_stop", "index": 0},
             {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-             "usage": {"output_tokens": 5}},
+             "usage": {"output_tokens": output_tokens}},
             {"type": "message_stop"},
         ]
         if tool_input is not None:
@@ -130,7 +151,7 @@ class LocalAPI:
             events[2] = {"type": "content_block_delta", "index": 0,
                          "delta": {"type": "input_json_delta", "partial_json": json.dumps(tool_input)}}
             events[4] = {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None},
-                         "usage": {"output_tokens": 5}}
+                         "usage": {"output_tokens": output_tokens}}
         data = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
         self.send(handler, data, "text/event-stream")
 
@@ -256,6 +277,8 @@ class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_answer("HUMAN_ONLY")
             await client.query("Reply with LOCAL_BRIDGE_OK. Do not use tools.")
             self.assertEqual((await self.result(client)).result, "LOCAL_BRIDGE_OK")
+        # A usable title is asked for once at most, whichever prompt it came with.
+        self.assertLessEqual(self.api.titles, 1)
         self.assertTrue(self.screen.alive)
         self.assertIn("SDK_ONLY", self.screen.snapshot(history=100))
         self.assertIsNotNone(self.screen.capture_path)
