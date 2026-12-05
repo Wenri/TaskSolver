@@ -502,6 +502,80 @@ class ShelveTests(unittest.TestCase):
             self.assertEqual(_git(fixture.checkout, "status", "--porcelain"), "")
 
 
+class IgnoredUpstreamFileTests(unittest.TestCase):
+    """A release's files that an ignore rule matches reach the hand-over and shelve commits.
+
+    The checkout's root .gitignore matches an upstream build/ directory and *.jsonl fixture, and
+    upstream force-adds a file its own .gitignore matches; a tree re-staged from the working tree
+    (an index reset, or an index read from HEAD, then `git add -A`) dropped all three."""
+
+    VENDORED: Final = {".gitignore", "Cargo.lock", "Dockerfile", "a.txt", "b.txt", "build/icon.png",
+                       "fixtures/wire.jsonl", "w.txt"}
+
+    def fixture(self, directory: Path, a_txt: str) -> UpstreamFixture:
+        fixture = UpstreamFixture(directory)
+        _write(fixture.checkout, {".gitignore": "build/\n*.jsonl\nnode_modules/\n"})
+        _ = _git(fixture.checkout, "add", ".gitignore")
+        _ = _git(fixture.checkout, "commit", "-qm", "ignore build outputs")
+        _write(fixture.upstream, {".gitignore": "Dockerfile\n", "Dockerfile": "FROM scratch\n"})
+        _ = _git(fixture.upstream, "add", "-f", ".gitignore", "Dockerfile")
+        fixture.release("v2", {"a.txt": a_txt, "build/icon.png": "icon\n", "fixtures/wire.jsonl": "{}\n"})
+        for active in (patch.object(runtimes, "ROOT", fixture.checkout), patch.dict(runtimes.TREES, {"kimi": fixture.tree}),
+                       patch.dict(runtimes.RUNTIME_PATHS, {"kimi": ("pin.json", "vendor/up")}),
+                       patch.object(runtimes, "sync_docs", return_value=[])):
+            _ = active.start()
+            self.addCleanup(active.stop)
+        return fixture
+
+    @staticmethod
+    def vendored(fixture: UpstreamFixture, commit: str) -> set[str]:
+        listed = _git(fixture.checkout, "ls-tree", "-r", "--name-only", commit, "--", "vendor/up")
+        return {name.removeprefix("vendor/up/") for name in listed.splitlines()}
+
+    def test_shelve_commits_the_release_files_an_ignore_rule_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = self.fixture(Path(directory), LINES.replace("line 2\n", "line 2 upstream\n"))
+            _, conflicts = runtimes.adopt_tree("kimi", "2")
+            self.assertEqual(conflicts, ["a.txt"])
+            commit = runtimes.shelve("kimi", "Adopt kimi 2 (needs hand work)")
+            assert commit is not None
+            self.assertEqual(self.vendored(fixture, commit), self.VENDORED)
+            self.assertEqual(_git(fixture.checkout, "show", f"{commit}:vendor/up/build/icon.png"), "icon")
+            self.assertEqual(_git(fixture.checkout, "show", f"{commit}:vendor/up/Dockerfile"), "FROM scratch")
+            # The restore takes the release's ignored files away too, and nothing else is left.
+            for name in ("build/icon.png", "fixtures/wire.jsonl", "Dockerfile", ".gitignore"):
+                self.assertFalse((fixture.checkout / "vendor/up" / name).exists(), name)
+            self.assertEqual(_git(fixture.checkout, "status", "--porcelain", "--ignored"), "")
+
+    def test_hand_over_snapshot_carries_the_adopted_tree_with_later_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = self.fixture(Path(directory), LINES.replace("line 11\n", "line 11 upstream\n"))
+            self.assertEqual(runtimes.adopt_tree("kimi", "2"), ("2", []))
+            # What a build leaves behind: an edit to a tracked file and an ignored output.
+            _write(fixture.checkout, {"vendor/up/b.txt": "b1 edited\n", "vendor/up/node_modules/x.js": "built\n"})
+            head = _git(fixture.checkout, "rev-parse", "HEAD")
+            with patch("sys.stdout", new_callable=io.StringIO) as printed:
+                self.assertEqual(runtimes.main(["snapshot", "--message", "Adopt kimi 2 (needs hand work)",
+                                                "pin.json", "vendor/up"]), 0)
+            commit = printed.getvalue().strip()
+            self.assertEqual(_git(fixture.checkout, "rev-parse", "HEAD"), head)
+            self.assertEqual(_git(fixture.checkout, "rev-parse", f"{commit}^"), head)
+            self.assertEqual(self.vendored(fixture, commit), self.VENDORED)
+            self.assertEqual(_git(fixture.checkout, "show", f"{commit}:vendor/up/b.txt"), "b1 edited")
+            self.assertIn("line 2 patched\n", _git(fixture.checkout, "show", f"{commit}:vendor/up/a.txt") + "\n")
+            self.assertIn('"tag": "v2"', _git(fixture.checkout, "show", f"{commit}:pin.json"))
+            # Unchanged paths give HEAD back rather than an empty commit.
+            self.assertEqual(runtimes.snapshot([".gitignore"], "nothing"), head)
+
+    def test_workflow_hands_over_through_snapshot(self) -> None:
+        workflow = (ROOT / ".github/workflows/runtime-updates.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Hand a failed build or test over", 1)[1].split("\n      - name:", 1)[0]
+        commands = "\n".join(line for line in step.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn("tools/runtimes.py snapshot", commands)
+        for staging in ("git reset", "git add", "git commit"):
+            self.assertNotIn(staging, commands)
+
+
 class WorkflowHelperTests(unittest.TestCase):
     def test_targets_are_filtered_by_runtime(self) -> None:
         targets = "agy 1.5.1, claude-sdk 0.2.178, claude-cli 2.1.318, kimi 2.5.1"

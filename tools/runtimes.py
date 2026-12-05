@@ -6,6 +6,7 @@
     python3 tools/runtimes.py targets TARGETS [RUNTIME ...]
     python3 tools/runtimes.py adopt RUNTIME [--version VERSION] [--cli-version VERSION]
     python3 tools/runtimes.py shelve RUNTIME (--message MESSAGE | --discard)
+    python3 tools/runtimes.py snapshot --message MESSAGE PATH ...
     python3 tools/runtimes.py docs [--check]
     python3 tools/runtimes.py bump
     python3 tools/runtimes.py notes [RUNTIME ...]
@@ -28,6 +29,10 @@ adoption fails naming them.
 Runtimes adopt independently: `shelve` commits a failed attempt onto HEAD for its own hand-over
 branch and restores the runtime's files, so the others still release. A network or upstream
 service failure exits 75 (EX_TEMPFAIL): the workflow skips that runtime and the next run retries.
+`shelve` and `snapshot` (the workflow's hand-over of a failed build or test) commit a vendored
+tree as the adoption staged it, never re-staged from the working tree: ignore rules match some
+upstream files (TaskSolver's root .gitignore in an upstream build/ directory or *.jsonl fixture,
+upstream's own .gitignore on files it force-adds), and `git add -A` would not add those back.
 
 Standard library only (Python >= 3.12), so the workflow's check job needs no pixi environment.
 """
@@ -569,29 +574,62 @@ def adopt(runtime: str, version: str | None, cli_version: str | None = None) -> 
     return release
 
 
+def _stage_as_adopted(paths: Sequence[str], index: Mapping[str, str]) -> None:
+    """Replace ``paths`` in the index ``index`` names with the real index's entries, then add the
+    working tree's changes to them.
+
+    Adoption writes a vendored tree into the real index with read-tree, which no ignore rule
+    filters, so that entry list is upstream's files exactly: TaskSolver's root .gitignore matches
+    some of them (an upstream build/ directory, *.jsonl fixtures), and upstream force-adds files its
+    own .gitignore matches. `git add -A` on an index without them never adds an ignored file back,
+    so re-staging a tree from the working tree alone drops those files; here they stay, and the
+    pin, the docs and any edit since the adoption come from the working tree as usual."""
+    for path in paths:
+        staged = _git("ls-files", "--stage", "-z", "--", path)
+        _ = _git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", path, env=index)
+        if staged:
+            _ = _git("update-index", "-z", "--index-info", env=index,
+                     stdin=staged if staged.endswith("\0") else staged + "\0")
+    present = [path for path in paths if (ROOT / path).exists() or _git("ls-files", "--", path, env=index)]
+    if present:
+        _ = _git("add", "-A", "--", *present, env=index)
+
+
+def snapshot(paths: Sequence[str], message: str) -> str:
+    """A commit onto HEAD, which stays put, holding ``paths`` as the adoptions left them (see
+    `_stage_as_adopted`) and everything else as HEAD has it; HEAD itself when that changes nothing.
+    The workflow hands a failed build or test over on such a commit."""
+    with tempfile.TemporaryDirectory() as directory:
+        index = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+        _ = _git("read-tree", "HEAD", env=index)
+        _stage_as_adopted(paths, index)
+        tree = _git("write-tree", env=index)
+        if tree == _git("rev-parse", "HEAD^{tree}"):
+            return _git("rev-parse", "HEAD")
+        identity: dict[str, str] = {}
+        try:
+            _ = _git("config", "--get", "user.email")
+        except AdoptionError:
+            identity = dict(_IDENTITY)
+        return _git("commit-tree", "--no-gpg-sign", tree, "-p", "HEAD", "-m", message, env={**identity, **index})
+
+
 def shelve(runtime: str, message: str | None) -> str | None:
     """Set a failed adoption aside and restore the runtime, so the other runtimes' adoptions go on.
 
-    With ``message``, the runtime's files as they stand (its pin, its tree with any conflict
-    markers, files the release added) are committed onto HEAD, which stays put; the commit is
-    returned for a hand-over branch. Then the runtime's paths return to HEAD's, files the new
-    release added go (ignored build outputs stay), and the documented versions follow the pins."""
+    With ``message``, the runtime's files as the adoption left them (its pin, its tree with any
+    conflict markers, files the release added, ignored or not) are committed onto HEAD, which stays
+    put; the commit is returned for a hand-over branch. Then the runtime's paths return to HEAD's,
+    files the new release added go (ignored build outputs stay), and the documented versions
+    follow the pins."""
     paths = RUNTIME_PATHS[runtime]
-    commit = None
-    if message is not None:
-        with tempfile.TemporaryDirectory() as directory:
-            index = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
-            _ = _git("read-tree", "HEAD", env=index)
-            _ = _git("add", "-A", "--", *paths, env=index)
-            identity: dict[str, str] = {}
-            try:
-                _ = _git("config", "--get", "user.email")
-            except AdoptionError:
-                identity = dict(_IDENTITY)
-            commit = _git("commit-tree", "--no-gpg-sign", _git("write-tree", env=index), "-p", "HEAD",
-                          "-m", message, env={**identity, **index})
+    commit = snapshot(paths, message) if message is not None else None
+    added = set(_git("ls-files", "-z", "--", *paths).split("\0")) - set(
+        _git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *paths).split("\0")) - {""}
     _ = _git("reset", "-q", "HEAD", "--", *paths)
     _ = _git("checkout", "HEAD", "--", *paths)
+    for name in sorted(added):     # `git clean` leaves the ones an ignore rule matches
+        (ROOT / name).unlink(missing_ok=True)
     _ = _git("clean", "-fdq", "--", *paths)
     _ = sync_docs()
     return commit
@@ -689,6 +727,7 @@ class _Arguments(argparse.Namespace):
     check: bool = False
     message: str | None = None
     discard: bool = False
+    paths: list[str] = []
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -715,6 +754,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     way = shelving.add_mutually_exclusive_group(required=True)
     _ = way.add_argument("--message", help="commit the attempt onto HEAD with this message; print the commit")
     _ = way.add_argument("--discard", action="store_true", help="drop the attempt")
+    snapshotting = commands.add_parser("snapshot", help="commit paths onto HEAD as the adoptions left them; "
+                                                        "print the commit")
+    _ = snapshotting.add_argument("--message", required=True, help="the commit message")
+    _ = snapshotting.add_argument("paths", nargs="+", metavar="PATH", help="the paths to commit")
     docs = commands.add_parser("docs", help="write the pinned versions into the README and pycodex")
     _ = docs.add_argument("--check", action="store_true", help="only report stale files (exit 1)")
     _ = commands.add_parser("bump", help="raise TaskSolver's patch version and print it")
@@ -752,6 +795,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             commit = shelve(args.runtime, args.message)
             if commit:
                 print(commit)
+        elif args.command == "snapshot":
+            print(snapshot(args.paths, args.message or ""))
         elif args.command == "adopt":
             if args.cli_version is not None and args.runtime != "claude":
                 parser.error("--cli-version applies to claude only")

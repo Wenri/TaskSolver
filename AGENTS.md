@@ -118,7 +118,11 @@ nothing to adopt only builds and tests; a full release is a manual dispatch with
 Runtimes adopt independently: a runtime whose adoption fails is shelved (`runtimes.py shelve`) onto
 its own branch `runtime-updates/run-<id>-<runtime>` with an issue titled by `runtimes.py title`
 (`tools/hand_over.sh`), and the run goes on with the others; a build or test failure hands the
-remaining adoptions over together on `runtime-updates/run-<id>`. While an issue is open,
+remaining adoptions over together on `runtime-updates/run-<id>` (`runtimes.py snapshot`). Both
+commit a vendored tree as the adoption staged it (read-tree, which no ignore rule filters), never
+re-staged from the working tree: the root .gitignore matches upstream files (a `build/` directory,
+`*.jsonl` fixtures) and upstream force-adds files its own .gitignore matches, which an index reset
+and `git add -A` drop. Commit a hand adoption from that index too. While an issue is open,
 `check --held` holds only its runtimes at the versions it names; a newer release of a held runtime
 is tried again. To retry the same versions after a fix, close the issue and delete its branch
 before pushing the fix to `main`: the push's run reads the open issues when it checks. A network

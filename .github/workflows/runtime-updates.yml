@@ -401,13 +401,10 @@ jobs:
           TARGETS: ${{ steps.adopt.outputs.targets }}
         run: |
           branch="runtime-updates/run-$GITHUB_RUN_ID"
-          git reset -q
-          for path in $RELEASE_PATHS; do
-            if [ -e "$path" ] || git ls-files --error-unmatch "$path" > /dev/null 2>&1; then
-              git add -A -- "$path"
-            fi
-          done
-          git commit -qm "Adopt $TARGETS (needs hand work, run $GITHUB_RUN_ID)" || true
+          # The release paths as the adopt step staged them, with the edits since: an index reset
+          # and `git add -A` would drop the upstream files an ignore rule matches.
+          # shellcheck disable=SC2086  # a space-separated list
+          commit=$(python3 tools/runtimes.py snapshot --message "Adopt $TARGETS (needs hand work, run $GITHUB_RUN_ID)" $RELEASE_PATHS)
           # The newest log is the failed step's: each step from the build to the push writes one.
           log=$(find "$RUNNER_TEMP" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
-          tools/hand_over.sh HEAD "$branch" "$TARGETS" "${log:-/dev/null}"
+          tools/hand_over.sh "$commit" "$branch" "$TARGETS" "${log:-/dev/null}"
