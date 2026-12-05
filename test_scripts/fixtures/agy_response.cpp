@@ -72,7 +72,18 @@ int main(int argc, char **argv)
     }
     if (mode == "long") text.assign(2u << 20, 'x');
     agy_block block{};
-    std::array<uint64_t, 3> response = {0, (uintptr_t)text.data(), text.size()};
+    // The answer sits where GetResponse reads it; the words before it are decoys shaped like
+    // the Steps slice agy keeps at +8, which must never become the answer.
+    static_assert(AGY_PLANNER_RESPONSE_TEXT % 8 == 0 && AGY_PLANNER_RESPONSE_TEXT >= 8);
+    constexpr size_t answer = AGY_PLANNER_RESPONSE_TEXT / 8;
+    std::string steps = "steps-slice-not-an-answer";
+    std::array<uint64_t, answer + 2> response{};
+    for (size_t word = 1; word + 1 < answer; word += 2) {
+        response[word] = (uintptr_t)steps.data();
+        response[word + 1] = steps.size();
+    }
+    response[answer] = (uintptr_t)text.data();
+    response[answer + 1] = text.size();
     // Getter-verified Step.GetPlannerResponse layout; metadata is a deliberate decoy.
     std::string decoy = "tool-call-id-not-an-answer";
     std::array<uint64_t, 3> tool_call = {0, (uintptr_t)decoy.data(), decoy.size()};
@@ -98,8 +109,8 @@ int main(int argc, char **argv)
     if (mode == "wrong_oneof") { step[11]++; expect = false; }
     if (mode == "bad_wrapper") { step[12] = 0x10000; expect = false; }
     if (mode == "bad_response") { wrapper = 0x10000; expect = false; }
-    if (mode == "bad_text") { response[1] = 0x10000; expect = false; }
-    if (mode == "negative_length") { response[2] = UINT64_MAX; expect = false; }
+    if (mode == "bad_text") { response[answer] = 0x10000; expect = false; }
+    if (mode == "negative_length") { response[answer + 1] = UINT64_MAX; expect = false; }
     const agy_block before = block;
     agy_enable_books(0, false);
     CHECK(g_agy_on[block.book] == (source == "app_response" ? &agy_on_fh_update : &agy_on_resp_chunk));

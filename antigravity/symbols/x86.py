@@ -12,7 +12,7 @@ from capstone.x86 import (
     X86_INS_LEA, X86_INS_MOV, X86_INS_MOVZX, X86_INS_NOP, X86_INS_PUSH,
     X86_INS_RET, X86_INS_SUB, X86_INS_TEST, X86_INS_XOR,
     X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_R12, X86_REG_R14,
-    X86_REG_RAX, X86_REG_RBP, X86_REG_RCX, X86_REG_RIP, X86_REG_RSP,
+    X86_REG_RAX, X86_REG_RBP, X86_REG_RBX, X86_REG_RCX, X86_REG_RIP, X86_REG_RSP,
 )
 
 
@@ -228,3 +228,40 @@ def planner_response_itab(code: bytes, address: int) -> int:
             and nilret.id == X86_INS_RET and not nilret.operands):
         raise ValueError("unsupported Step.GetPlannerResponse getter layout")
     return lea.address + lea.size + lea.operands[1].mem.disp
+
+
+def _zero32(instruction: CsInsn, register: str) -> bool:
+    return (instruction.id == X86_INS_XOR and len(instruction.operands) == 2
+            and all(op.type == X86_OP_REG and instruction.reg_name(op.reg) == register
+                    and op.size == 4 for op in instruction.operands))
+
+
+def string_field_offset(code: bytes, address: int) -> int:
+    """Read the field offset of a pinned protobuf string getter, such as the planner response's
+    CortexStepPlannerResponse.GetResponse.
+
+    The getter returns "" for a nil receiver and otherwise both words of one string field. Reject
+    any other shape rather than guess which load is the string's data pointer.
+    """
+    instructions = list(_AMD64.disasm(code, address, count=9))
+    if len(instructions) != 9:
+        raise ValueError("incomplete string getter")
+    test, null, data, length, result, ret, zero, zero_length, nilret = instructions
+    if not (test.id == X86_INS_TEST and len(test.operands) == 2
+            and all(_reg(op, X86_REG_RAX) for op in test.operands)
+            and null.id == X86_INS_JE and len(null.operands) == 1
+            and null.operands[0].type == X86_OP_IMM and null.operands[0].imm == zero.address
+            and data.id == X86_INS_MOV and len(data.operands) == 2
+            and _reg(data.operands[0], X86_REG_RCX) and _memory(data.operands[1], X86_REG_RAX)
+            and length.id == X86_INS_MOV and len(length.operands) == 2
+            and _reg(length.operands[0], X86_REG_RBX)
+            and _memory(length.operands[1], X86_REG_RAX, data.operands[1].mem.disp + 8)
+            and _mov(result, X86_REG_RAX, X86_REG_RCX)
+            and ret.id == X86_INS_RET and not ret.operands
+            and _zero32(zero, "eax") and _zero32(zero_length, "ebx")
+            and nilret.id == X86_INS_RET and not nilret.operands):
+        raise ValueError("unsupported string getter layout")
+    offset = data.operands[1].mem.disp
+    if not 0 < offset < 0x1000 or offset % 8:
+        raise ValueError("string field offset is not an aligned word inside the message")
+    return offset

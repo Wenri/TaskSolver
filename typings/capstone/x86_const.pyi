@@ -21,6 +21,7 @@ X86_REG_R12: int
 X86_REG_R14: int
 X86_REG_RBP: int
 X86_REG_RAX: int
+X86_REG_RBX: int
 X86_REG_RCX: int
 X86_REG_RIP: int
 X86_REG_RSP: int

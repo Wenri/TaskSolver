@@ -36,7 +36,9 @@ from symbols.agyelf import (  # noqa: E402
     prologue_skip,
 )
 from symbols.gen_sources import BOOKS_OUT, render_books  # noqa: E402
-from symbols.x86 import RegisterSpill, morestack_spills, planner_response_itab  # noqa: E402
+from symbols.x86 import (  # noqa: E402
+    RegisterSpill, morestack_spills, planner_response_itab, string_field_offset,
+)
 
 from wirecap.types import json_loads_object
 
@@ -339,6 +341,41 @@ class PlannerItabTests(unittest.TestCase):
                 planner_response_itab(self.GETTER[:size], 0x1000)
 
 
+class StringGetterTests(unittest.TestCase):
+    # agy 1.5.24's CortexStepPlannerResponse.GetResponse: the answer is at +0x20 (+8 is Steps).
+    GETTER = bytes.fromhex("4885c0740c488b4820488b58284889c8c331c031dbc3")
+
+    def test_getter_proves_the_string_field_offset(self) -> None:
+        self.assertEqual(string_field_offset(self.GETTER, 0x1000), 0x20)
+        # CortexStepSystemMessage.GetMessage, the same shape at +8.
+        message = bytes.fromhex("4885c0740c488b4808488b58104889c8c331c031dbc3")
+        self.assertEqual(string_field_offset(message, 0x1000), 8)
+        wide = bytes.fromhex("4885c07412488b8800010000488b98080100004889c8c331c031dbc3")
+        self.assertEqual(string_field_offset(wide, 0x1000), 0x100)
+
+    def test_rejects_other_loads_registers_branches_and_truncation(self) -> None:
+        cases: dict[str, tuple[tuple[int, int], ...]] = {
+            "length is not the next word": ((12, 0x30),),
+            "unaligned field": ((8, 0x21), (12, 0x29)),
+            "field at the message header": ((8, 0x00), (12, 0x08)),
+            "data in another register": ((7, 0x50),),
+            "length in another register": ((11, 0x48),),
+            "nil branch to another target": ((4, 0x0a),),
+            "nil branch on another condition": ((3, 0x75),),
+            "result not the data pointer": ((15, 0xd8),),
+            "nil result keeps the length": ((20, 0xc0),),
+        }
+        for reason, changes in cases.items():
+            code = bytearray(self.GETTER)
+            for offset, value in changes:
+                code[offset] = value
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                string_field_offset(bytes(code), 0x1000)
+        for size in range(len(self.GETTER)):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                string_field_offset(self.GETTER[:size], 0x1000)
+
+
 BUILDSYMBOLS_PROLOGUES = {0x1000: "554889e54883ec28", 0x2000: "554889e54881ec00020000"}
 FIXTURE_GC_MAP: EntryGCMap = {"reg_ptrmask": 1, "stack_args_size": 0, "stack_ptrmask": 0,
                              "args_size": 16, "args_nbit": 1, "args_ptrmask": 1}
@@ -368,6 +405,7 @@ class FixtureImage:
     frame_prologue_hex: Callable[[int, int], str] = lambda address, skip: BUILDSYMBOLS_PROLOGUES.get(address, "")
     entry_gc_map: Callable[[int], EntryGCMap] = lambda address: FIXTURE_GC_MAP.copy()
     planner_response_itab: Callable[[], int] = lambda: 0x6000
+    planner_response_text: Callable[[], int] = lambda: 0x20
 
 
 def fixture_image() -> FixtureImage:
@@ -395,6 +433,8 @@ class BuildSymbolsTests(unittest.TestCase):
         self.assertEqual(metadata["prologues"]["example.large"], BUILDSYMBOLS_PROLOGUES[0x2000])
         self.assertEqual(metadata["missing"], [])
         self.assertEqual(metadata["gc_maps"]["example.small"], FIXTURE_GC_MAP)
+        self.assertEqual((metadata["planner_response_itab"], metadata["planner_response_text"]),
+                         (0x6000, 0x20))
         self.assertEqual(funcmap, sorted(BUILDSYMBOLS_FUNCTIONS))
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "symbols.json"
@@ -404,7 +444,7 @@ class BuildSymbolsTests(unittest.TestCase):
                 self.assertEqual(stream.read(), "".join(f"{addr:x}\t{name}\n" for addr, name in funcmap))
 
     def test_failed_validation_preserves_outputs(self) -> None:
-        for failure in ("missing", "patched", "nosplit", "gc"):
+        for failure in ("missing", "patched", "nosplit", "gc", "text"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 directory = Path(directory)
                 image_path, output, funcmap = (directory / name for name in
@@ -419,6 +459,10 @@ class BuildSymbolsTests(unittest.TestCase):
                     image.frame_prologue_hex = lambda address, skip: ""
                 elif failure == "nosplit":
                     image.prologue_skip = lambda address: 0
+                elif failure == "text":
+                    def changed_getter() -> int:
+                        raise ValueError("unsupported string getter layout")
+                    image.planner_response_text = changed_getter
                 else:
                     def invalid_gc(address: int) -> EntryGCMap:
                         raise ValueError(f"unsupported spill at {address:#x}")
@@ -483,6 +527,7 @@ class GenSourcesTests(unittest.TestCase):
     def test_invalid_later_row_preserves_header(self) -> None:
         later = {"id": "later", "symbol": "example.Later", "mech": "asmcgo"}
         metadata = {"build_id": "fixture", "planner_response_itab": 0x6000,
+                    "planner_response_text": 0x20,
                     "gc_maps": {ROW["symbol"]: FIXTURE_GC_MAP}, "prologues": {
             ROW["symbol"]: "554889e54883ec10", later["symbol"]: "554889e54881ec10000000",
         }}
@@ -498,7 +543,8 @@ class GenSourcesTests(unittest.TestCase):
     def test_header_lists_only_stubbed_rows(self) -> None:
         disabled = {"id": "disabled", "symbol": "example.Disabled", "mech": "off"}
         later = {"id": "later", "symbol": "example.Later", "mech": "asmcgo"}
-        metadata = {"build_id": "fixture-build", "planner_response_itab": 0x6000, "gc_maps": {
+        metadata = {"build_id": "fixture-build", "planner_response_itab": 0x6000,
+                    "planner_response_text": 0x20, "gc_maps": {
             ROW["symbol"]: FIXTURE_GC_MAP, later["symbol"]: FIXTURE_GC_MAP,
         }, "prologues": {
             ROW["symbol"]: "554889e54883ec10", later["symbol"]: "554889e54881ecc0000000",
@@ -511,6 +557,7 @@ class GenSourcesTests(unittest.TestCase):
             content = header.read_text()
         self.assertIn('inline constexpr char AGY_BUILD_ID[] = "fixture-build";', content)
         self.assertIn('AGY_PLANNER_RESPONSE_ITAB = 0x6000;', content)
+        self.assertIn('AGY_PLANNER_RESPONSE_TEXT = 0x20;', content)
         self.assertIn('#define AGY_STUBS(X) \\\n    X("fixture", 0x10, 0x1, 0, 0x0) \\\n    X("later", 0xc0, 0x1, 0, 0x0)\n\n#endif',
                       content)
         for absent in ("disabled", "-1", "AGY_GO_FRAMES", "agy_pc__", "struct ", "std::array"):
@@ -528,11 +575,26 @@ class GenSourcesTests(unittest.TestCase):
             with self.subTest(roots=roots), tempfile.TemporaryDirectory() as directory:
                 symbols, header = (Path(directory) / name for name in ("symbols.json", "symbols_gen.h"))
                 symbols.write_text(json.dumps({"planner_response_itab": 0x6000,
+                                                "planner_response_text": 0x20,
                                                 "prologues": {ROW["symbol"]: "554889e54883ec10"},
                                                 "gc_maps": {ROW["symbol"]: roots}}))
                 header.write_text("existing valid header\n")
                 with mock.patch.object(gen_sources, "load_procdef", return_value=[ROW]):
                     with self.assertRaisesRegex(SystemExit, "invalid entry GC bitmap"):
+                        gen_sources.gen_header(str(symbols), str(header))
+                self.assertEqual(header.read_text(), "existing valid header\n")
+
+    def test_invalid_planner_response_text_preserves_existing_header(self) -> None:
+        for text in (0, 4, 0x1000, -8):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                symbols, header = (Path(directory) / name for name in ("symbols.json", "symbols_gen.h"))
+                symbols.write_text(json.dumps({"planner_response_itab": 0x6000,
+                                                "planner_response_text": text,
+                                                "prologues": {ROW["symbol"]: "554889e54883ec10"},
+                                                "gc_maps": {ROW["symbol"]: FIXTURE_GC_MAP}}))
+                header.write_text("existing valid header\n")
+                with mock.patch.object(gen_sources, "load_procdef", return_value=[ROW]):
+                    with self.assertRaisesRegex(SystemExit, "invalid planner response text offset"):
                         gen_sources.gen_header(str(symbols), str(header))
                 self.assertEqual(header.read_text(), "existing valid header\n")
 

@@ -90,10 +90,12 @@ stack-passed pointer bits; uninitialized register spill homes are never marked. 
 must stay unmarked. Unsupported spills, closure contexts and ambiguous layouts fail the build.
 
 The header also contains `AGY_PLANNER_RESPONSE_ITAB`, derived from the validated
-`Step.GetPlannerResponse` getter. App-response capture requires both the planner-response
-step type and this oneof type identity, then reads the fields verified by
-`CortexStepPlannerResponse.GetResponse`. It starts from the step argument in `RSI`
-(`SetStep`); scratch registers, step indices and metadata strings do not supply answer text.
+`Step.GetPlannerResponse` getter, and `AGY_PLANNER_RESPONSE_TEXT`, the offset of the answer
+string that the validated `CortexStepPlannerResponse.GetResponse` getter loads (`+8` up to agy
+1.5.15, `+0x20` since 1.5.16 put a `Steps` slice at `+8`). App-response capture requires both
+the planner-response step type and this oneof type identity, then reads that string. It starts
+from the step argument in `RSI` (`SetStep`); scratch registers, step indices, the `Steps` slice
+and metadata strings do not supply answer text.
 
 ## Diagnostics
 

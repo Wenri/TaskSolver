@@ -491,6 +491,9 @@ into `pyclaude.claude_process`, emitting `claude_turn` events); headless Claude 
     `oneharness/internal/core/integration` to `oneharness/internal/agentexecutor`.
     Its new HTTP transport bypasses `toStreamResponseChunk`: `resp_chunk_ccpa` books
     `ccpahttp.parseSSEBlock` and shares the legacy response handler (Go string in `RAX`/`RBX`).
+    `cgt_response_emit` reads the answer at `AGY_PLANNER_RESPONSE_TEXT`, the field offset the
+    validated `CortexStepPlannerResponse.GetResponse` getter loads (`+0x20` since agy 1.5.16
+    put a `Steps` slice at `+8`, where the answer was before).
   - Run `test_scripts/test_agy_symbols.py` and `test_scripts/test_agy_stubs.py` after build-tool,
     stub or toolchain changes. `test_appresponse.py` checks native planner-response reads,
     Unicode, payload truncation and concurrent stack diagnostics. App/SSE capture errors are

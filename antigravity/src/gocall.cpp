@@ -231,7 +231,9 @@ static void cgt_response_emit(agy_block *b)
 {
     /* Pinned Step.GetPlannerResponse and CortexStepPlannerResponse.GetResponse:
      * SetStep(ctx, idx, step) passes Step in RSI (RDI is idx). Type 15 is the planner
-     * response; +0x60 holds its oneof wrapper. Step.Metadata.ToolCall is a different
+     * response; +0x60 holds its oneof wrapper, whose first word is the response. The answer
+     * is the string GetResponse reads (AGY_PLANNER_RESPONSE_TEXT, derived from the getter;
+     * agy 1.5.16 put a Steps slice at +8). Step.Metadata.ToolCall is a different
      * string and must never become the answer. */
     const uint64_t step = b->regs.rsi;
     uint32_t type = 0;
@@ -243,8 +245,8 @@ static void cgt_response_emit(agy_block *b)
             || itab != g_gh_base + AGY_PLANNER_RESPONSE_ITAB
             || agy_safe_read(step + 0x60, &wrapper, sizeof(wrapper)) != (long)sizeof(wrapper)
             || agy_safe_read(wrapper, &response, sizeof(response)) != (long)sizeof(response)
-            || response < 0x10000 || response > UINT64_MAX - 0x18
-            || agy_safe_read(response + 8, text, sizeof(text)) != (long)sizeof(text))
+            || response < 0x10000 || response > UINT64_MAX - (AGY_PLANNER_RESPONSE_TEXT + sizeof(text))
+            || agy_safe_read(response + AGY_PLANNER_RESPONSE_TEXT, text, sizeof(text)) != (long)sizeof(text))
         return;
     cgt_response_packet("app_response_packet", b->regs.rax, text[0], text[1]);
 }

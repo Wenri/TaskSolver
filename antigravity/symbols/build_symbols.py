@@ -59,6 +59,10 @@ def resolve_symbols(data: bytes, image_path: str, rows: Sequence[Book] | None = 
         planner_itab = img.planner_response_itab()
     except ValueError as exc:
         raise SystemExit(f"FAILED verification: planner response itab: {exc}") from exc
+    try:
+        planner_text = img.planner_response_text()
+    except ValueError as exc:
+        raise SystemExit(f"FAILED verification: planner response text: {exc}") from exc
 
     out: SymbolsMetadata = {
         "agy_path": image_path,
@@ -74,6 +78,7 @@ def resolve_symbols(data: bytes, image_path: str, rows: Sequence[Book] | None = 
         "missing": missing,
         "gc_maps": gc_maps,
         "planner_response_itab": planner_itab,
+        "planner_response_text": planner_text,
     }
     return out, sorted(funcmap)
 

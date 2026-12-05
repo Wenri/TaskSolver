@@ -18,7 +18,7 @@ from elftools.elf.segments import NoteSegment
 
 from .x86 import (
     RegisterSpill, decode_frame, decode_stack_check, morestack_spills,
-    planner_response_itab, stack_check_size,
+    planner_response_itab, stack_check_size, string_field_offset,
 )
 
 
@@ -73,6 +73,7 @@ class SymbolsMetadata(PatchMetadata):
     missing: list[str]
     gc_maps: dict[str, EntryGCMap]
     planner_response_itab: int
+    planner_response_text: int
 
 
 class MappedImage(Protocol):
@@ -438,17 +439,26 @@ class GoImage:
                                  address, self._morestack_noctxt)
         return derive_entry_gc_map(args_size, nbit, pointer_mask, spills)
 
-    def planner_response_itab(self) -> int:
-        name = "google3/third_party/gemini_coder/proto/gemini_coder_go_proto.(*Step).GetPlannerResponse"
+    def _unique_function(self, name: str) -> int:
         matches = {address for address, symbol in self.functions() if symbol == name}
         if len(matches) != 1:
             raise ValueError(f"missing or ambiguous {name}")
-        address = matches.pop()
+        return matches.pop()
+
+    def planner_response_itab(self) -> int:
+        address = self._unique_function(
+            "google3/third_party/gemini_coder/proto/gemini_coder_go_proto.(*Step).GetPlannerResponse")
         value = planner_response_itab(_entry_code(self.elf, self.d, address), address)
         if value <= 0 or value % 8:
             raise ValueError("unaligned planner response itab")
         self.elf.v2o(value, 24)
         return value
+
+    def planner_response_text(self) -> int:
+        """Offset of the answer string in CortexStepPlannerResponse, as its getter reads it."""
+        address = self._unique_function(
+            "google3/third_party/jetski/cortex_pb/cortex_go_proto.(*CortexStepPlannerResponse).GetResponse")
+        return string_field_offset(_entry_code(self.elf, self.d, address), address)
 
     def functions(self) -> Iterator[tuple[int, str]]:
         """(addr, name) for every function in the table, in table order."""
