@@ -174,6 +174,17 @@ class GoPrologueTests(unittest.TestCase):
                 self.assertEqual(frame_prologue_hex(elf, data, 0, len(prefix)),
                                  self.FRAME.hex())
 
+    def test_go_128_byte_frame_is_add_minus_0x80(self) -> None:
+        # agy 1.5.24's core.(*Machine).startModelStream: LEA R12,[RSP-8]; CMP; JBE rel32, then
+        # Go's encoding of a 0x80-byte frame, ADDQ $-0x80, SP (asm6.go flips SUBQ $0x80).
+        guard = bytes.fromhex("4c8d6424f84d3b66100f8668020000")
+        frame = bytes.fromhex("554889e54883c480")
+        data = guard + frame + b"\xc3"
+        elf = code_image(data)
+        self.assertEqual(prologue_skip(elf, data, 0), len(guard))
+        self.assertEqual(frame_prologue_hex(elf, data, 0, len(guard)), frame.hex())
+        self.assertEqual(gen_sources.frame_size(ROW, frame.hex()), 0x80)
+
     def test_rejects_false_or_incomplete_stack_checks(self) -> None:
         cases = {
             "embedded in MOVABS immediate": "48b8493b66107620aaaa",
@@ -485,7 +496,8 @@ class GenSourcesTests(unittest.TestCase):
         cases = (
             ("554889e54883ec00", 0),
             ("554889e54883ec7f", 127),
-            ("554889e54881ec80000000", 128),
+            ("554889e54883c480", 128),  # Go's ADDQ $-0x80, SP
+            ("554889e54881ec81000000", 129),
             ("554889e54881ecffffff7f", 0x7fffffff),
         )
         for prologue, frame in cases:
@@ -511,6 +523,9 @@ class GenSourcesTests(unittest.TestCase):
             "554889e54883ec", "554889e54883ec1000",  # wrong imm8 lengths
             "554889e54881ec000100", "554889e54881ec0001000000",  # wrong imm32 lengths
             "544889e54883ec10", "554889e54883c410",  # wrong PUSH / ADD instead of SUB
+            "554889e54883c47f", "554889e54883c4c0",  # ADD frees or allocates other than 0x80
+            "554889e54881c480ffffff",  # ADDQ $-0x80, SP with the imm32 Go never emits
+            "554889e54881ec80000000",  # a 0x80-byte SUBQ, which Go flips to ADDQ $-0x80
             "55488bec4883ec10",  # equivalent MOV with the noncanonical load opcode
             "554889e54881c400010000",  # wrong wide SUB prefix
             "554889e54883ec80", "554889e54883ecff",  # negative imm8

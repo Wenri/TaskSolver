@@ -1,3 +1,4 @@
+X86_INS_ADD: int
 X86_INS_CMP: int
 X86_INS_CALL: int
 X86_INS_JB: int

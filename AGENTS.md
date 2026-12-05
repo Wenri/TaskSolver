@@ -491,6 +491,12 @@ into `pyclaude.claude_process`, emitting `claude_turn` events); headless Claude 
     `oneharness/internal/core/integration` to `oneharness/internal/agentexecutor`.
     Its new HTTP transport bypasses `toStreamResponseChunk`: `resp_chunk_ccpa` books
     `ccpahttp.parseSSEBlock` and shares the legacy response handler (Go string in `RAX`/`RBX`).
+    Since agy 1.5.23 split `processModelStream` into the `Machine`'s generate events
+    (`ApplyGenerateEvent` → `startModelStream` / `applyModelChunk` / `completeModelAttempt`),
+    `fh_process` books `(*Machine).startModelStream`, the one caller of `newModelStreamConsumer`
+    (`RAX` is the `*Machine`, as for `fh_finalize`). Its 0x80-byte frame is Go's
+    `ADDQ $-0x80, SP`, the one frame size its assembler allocates with ADD; `decode_frame`
+    accepts exactly Go's encoding per size and the stub replays it byte for byte.
     `cgt_response_emit` reads the answer at `AGY_PLANNER_RESPONSE_TEXT`, the field offset the
     validated `CortexStepPlannerResponse.GetResponse` getter loads (`+0x20` since agy 1.5.16
     put a `Steps` slice at `+8`, where the answer was before).

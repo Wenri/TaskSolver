@@ -77,7 +77,7 @@ BOOKS: list[Book] = [
      "mode": 'async', "kind": 'fh_finalize', "mech": 'fullcgo', "retcap": 0},
     {"id": 'fh_update', "symbol": 'google3/third_party/jetski/cortex/trajectory/decorators/decorators.(*executionIDDecorator).SetStep',
      "mode": 'async', "kind": 'fh_update', "mech": 'fullcgo', "retcap": 0},
-    {"id": 'fh_process', "symbol": 'google3/third_party/oneharness/internal/core/core.processModelStream',
+    {"id": 'fh_process', "symbol": 'google3/third_party/oneharness/internal/core/core.(*Machine).startModelStream',
      "mode": 'async', "kind": 'fh_process', "mech": 'fullcgo', "retcap": 0},
     {"id": 'core_planstep', "symbol": 'google3/third_party/oneharness/internal/core/core.createPlannerResponseStep',
      "mode": 'async', "kind": 'core_planstep', "mech": 'fullcgo', "retcap": 0},

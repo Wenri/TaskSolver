@@ -8,8 +8,8 @@ from typing import NamedTuple
 from capstone import Cs, CsInsn, CS_ARCH_X86, CS_MODE_64
 from capstone.x86 import (
     X86Op,
-    X86_INS_CALL, X86_INS_CMP, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JMP, X86_INS_JNE,
-    X86_INS_LEA, X86_INS_MOV, X86_INS_MOVZX, X86_INS_NOP, X86_INS_PUSH,
+    X86_INS_ADD, X86_INS_CALL, X86_INS_CMP, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JMP,
+    X86_INS_JNE, X86_INS_LEA, X86_INS_MOV, X86_INS_MOVZX, X86_INS_NOP, X86_INS_PUSH,
     X86_INS_RET, X86_INS_SUB, X86_INS_TEST, X86_INS_XOR,
     X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_R12, X86_REG_R14,
     X86_REG_RAX, X86_REG_RBP, X86_REG_RBX, X86_REG_RCX, X86_REG_RIP, X86_REG_RSP,
@@ -41,6 +41,9 @@ def decode_frame(code: bytes) -> tuple[int, int]:
 
     The stub reassembles the prologue with GAS, so require its canonical encoding to preserve
     continuation addresses. Trailing body bytes are allowed; whole-prologue callers check length.
+    Each frame size has the one encoding Go's assembler emits (cmd/internal/obj/x86/asm6.go,
+    AADJSP), which the stub replays byte for byte: SUBQ with an imm8 or imm32, except exactly
+    0x80 bytes, which it flips to ADDQ $-0x80, SP because -0x80 fits an imm8 and 0x80 does not.
     """
     instructions = list(_AMD64.disasm(code, 0, count=3))
     if len(instructions) != 3:
@@ -49,14 +52,20 @@ def decode_frame(code: bytes) -> tuple[int, int]:
     if not (push.id == X86_INS_PUSH and len(push.operands) == 1
             and _reg(push.operands[0], X86_REG_RBP)
             and _mov(move, X86_REG_RBP, X86_REG_RSP)
-            and subtract.id == X86_INS_SUB and len(subtract.operands) == 2
+            and subtract.id in (X86_INS_SUB, X86_INS_ADD) and len(subtract.operands) == 2
             and _reg(subtract.operands[0], X86_REG_RSP)
             and subtract.operands[1].type == X86_OP_IMM):
         raise ValueError("expected PUSH RBP; MOV RBP,RSP; SUB RSP,imm")
     frame = subtract.operands[1].imm
-    if not 0 <= frame <= 0x7fffffff:
+    if subtract.id == X86_INS_ADD:
+        if frame != -0x80:
+            raise ValueError("Go allocates a frame with ADD only as ADDQ $-0x80, SP")
+        frame = 0x80
+    elif not 0 <= frame <= 0x7fffffff:
         raise ValueError("Go frame allocation must be a nonnegative signed 32-bit immediate")
-    small = frame <= 127
+    elif frame == 0x80:
+        raise ValueError("Go allocates a 0x80-byte frame as ADDQ $-0x80, SP, never SUBQ")
+    small = frame <= 0x80
     if not (push.size == 1 and move.size == 3 and move.rex == 0x48
             and move.opcode[0] == 0x89 and subtract.rex == 0x48
             and subtract.size == (4 if small else 7)

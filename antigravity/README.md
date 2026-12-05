@@ -54,6 +54,17 @@ That release also adds `ccpahttp`'s HTTP transport, which bypasses the legacy
 whole SSE block through the same response handler; both entry points take a Go string
 in `RAX`/`RBX`. The shared SSE decoder handles either a single line or a multiline block.
 
+agy 1.5.23 turned `oneharness`'s generate step into events the `Machine` applies
+(`(*Machine).ApplyGenerateEvent`): `processModelStream`, which created the model-stream
+consumer, fed it each chunk and finished it, is gone, its work split between
+`startModelStream` (the one caller of `newModelStreamConsumer`), `applyModelChunk` and
+`completeModelAttempt` (which reaches `finishModelOutput`, `fh_finalize`). `fh_process`
+follows the consumer's creation to `startModelStream`, so it still fires once per model
+stream, before `core_planstep`; `RAX` is the `*Machine`. Its frame is exactly 0x80 bytes,
+which Go's assembler allocates as `ADDQ $-0x80, SP` (an imm8; `SUBQ $0x80` would need an
+imm32); the frame decoder accepts exactly Go's encoding for each size, and the stub replays
+it byte for byte.
+
 ## The cgocall-trampoline path
 
 Books use static entry trampolines: a goroutine may park and resume on another thread, so a book

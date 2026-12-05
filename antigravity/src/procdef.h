@@ -66,10 +66,12 @@ inline constexpr agy_book BOOKS[] = {
 { "resp_text", WIRE_ASYNC, 1, AGY_OFF("google3/third_party/jetski/cortex_pb/cortex_go_proto.(*CortexStepPlannerResponse).GetResponse") },
 { "resp_thinking", WIRE_ASYNC, 1, AGY_OFF("google3/third_party/jetski/cortex_pb/cortex_go_proto.(*CortexStepPlannerResponse).GetThinking") },
 { "resp_view", WIRE_ASYNC, 1, AGY_OFF("google3/third_party/jetski/cortex/trajectory/trajectory.(*PlannerResponseStepView).Response") },
-/* Response consumers; fh_update decodes the answer as app_response. */
+/* Response consumers; fh_update decodes the answer as app_response. fh_process marks each
+ * model stream as its consumer starts (agy 1.5.23 split processModelStream into the
+ * Machine's generate events; startModelStream alone creates the consumer). */
 { "fh_finalize", WIRE_ASYNC, 0, AGY_FULLGO("google3/third_party/oneharness/internal/core/core.(*Machine).finishModelOutput") },
 { "fh_update", WIRE_ASYNC, 0, AGY_FULLGO("google3/third_party/jetski/cortex/trajectory/decorators/decorators.(*executionIDDecorator).SetStep") },
-{ "fh_process", WIRE_ASYNC, 0, AGY_FULLGO("google3/third_party/oneharness/internal/core/core.processModelStream") },
+{ "fh_process", WIRE_ASYNC, 0, AGY_FULLGO("google3/third_party/oneharness/internal/core/core.(*Machine).startModelStream") },
 { "core_planstep", WIRE_ASYNC, 0, AGY_FULLGO("google3/third_party/oneharness/internal/core/core.createPlannerResponseStep") },
 /* Trajectory updates, each taking the completed step as an entry arg. */
 { "traj_appendstep", WIRE_ASYNC, 0, AGY_FULLGO("google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*iapiStrippingTrajectory).AppendStep") },

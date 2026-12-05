@@ -82,11 +82,14 @@ static consteval std::string stub_asm(int index, int go_frame)
     code += "cmpl $0, " + stack(AGY_OFF_ACTION) + "\n"
             "leaq " + stack(AGY_FRAME) + ", %rsp\n";
     pc("frame_end");
+    // Replay the original bytes: Go's assembler allocates exactly 0x80 bytes as ADDQ $-0x80, SP
+    // (an imm8, where SUBQ $0x80 would take an imm32), every other frame as SUBQ.
     code += "jne 2f\n"
             "1:\n"
             "pushq %rbp\n"
             "movq %rsp, %rbp\n"
-            "subq $" + decimal(go_frame) + ", %rsp\n"
+            + (go_frame == 0x80 ? std::string("addq $-128, %rsp\n")
+                                : "subq $" + decimal(go_frame) + ", %rsp\n") +
             "jmp *agy_resume__" + id + "@GOTPCREL(%rip)\n"
             "2:\n"
             "ret\n";
