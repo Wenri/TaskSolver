@@ -1,7 +1,7 @@
 {
   "codexCargo": {
-    "drv": "/nix/store/bncg6l55f6z59x5hnqp361ylqf50fy86-cargo-deps-vendor.drv",
-    "hash": "sha256-5xsIONz9mIts27e/116pwa2e+zsQnvFSW6zQsFcJYwk="
+    "drv": "/nix/store/4mj0pl7cb1qp4pv0w70d7l7yi2xvavsz-cargo-deps-vendor.drv",
+    "hash": "sha256-R49h2XSPQG7gOFsnXEeu11zvG1krZ/BY7aZcPJ3LVxc="
   },
   "kimiPnpm": {
     "drv": "/nix/store/kq9skmlnhzqp29xsjp2bqa7jdnpxvn9h-tasksolver-kimi-code-pnpm-deps.drv",
