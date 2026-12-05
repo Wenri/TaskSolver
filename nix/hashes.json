@@ -1,11 +1,11 @@
 {
   "codexCargo": {
-    "drv": "/nix/store/m7zp7d63wl1x60zql3jncbw7ri9jhik4-cargo-deps-vendor.drv",
-    "hash": "sha256-0B4BrEUOHbR0qYqHir5ktjrAqTQ/n6C3Q6XAMwdGPyA="
+    "drv": "/nix/store/bncg6l55f6z59x5hnqp361ylqf50fy86-cargo-deps-vendor.drv",
+    "hash": "sha256-5xsIONz9mIts27e/116pwa2e+zsQnvFSW6zQsFcJYwk="
   },
   "kimiPnpm": {
-    "drv": "/nix/store/3j7d86a2c1aa7mpppjccpqp6ma5532hg-tasksolver-kimi-code-pnpm-deps.drv",
-    "hash": "sha256-N+hNCKU/rUhV47jw3//phGojOZCvzjPYdbuqkPwBJFs="
+    "drv": "/nix/store/6kqdrggzq6q3vy5zqz06yr6r4a09cyb8-tasksolver-kimi-code-pnpm-deps.drv",
+    "hash": "sha256-sWNijLU+2oAEQzagmWSd9oVH6MvxT4rQjmHDUUrheQk="
   },
   "rustyV8": {
     "version": "152.2.0",
@@ -13,7 +13,7 @@
     "binding": "sha256-Pk1f7Nvg+YpgF+adfKglGad/sDLF615M2+zdPi7FGdU="
   },
   "claudeAgentSdk": {
-    "tag": "v0.2.189",
-    "hash": "sha256-Sas6XTwlNxZmiHYLVdDIv0zoxW/nJgDU5eqI14U/bmw="
+    "tag": "v0.2.190",
+    "hash": "sha256-k0+vgmeffKoXBYuqIhQfo0yCsn1vl8CmtOHwKh57qlk="
   }
 }
