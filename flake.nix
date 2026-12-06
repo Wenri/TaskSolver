@@ -2,7 +2,8 @@
   description = "Provider-agnostic VLM query flow with bundled agent runtimes";
 
   inputs = {
-    # Python 3.15, Node 26, and the Rust 1.95 codex-rs/rust-toolchain.toml names.
+    # Python 3.15, Node 26, and Rust 1.100, at least the 1.99.1
+    # codex-rs/rust-toolchain.toml names (package.nix picks it).
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     # bun_graph and its patchelf, for the Claude runtime.
     patchnar = {

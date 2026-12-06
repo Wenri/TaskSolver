@@ -34,6 +34,9 @@
   runCommand,
   callPackage,
   rustPlatform,
+  rustPackages,
+  # A Rust above the package set's default, for the default codex base (below).
+  rustPackages_1_100 ? null,
   python315,
   nodejs_26,
   pnpm_11,
@@ -131,7 +134,25 @@ let
     '';
   };
 
-  defaultCodexBase = (callPackage codexRs { version = codexVersion; }).overrideAttrs (old: {
+  # The default codex base's Rust: the first of the package set's toolchains
+  # at least as new as codex-rs/rust-toolchain.toml's channel. Since codex
+  # 0.171.0 that is 1.99.1 (0.174.0 calls VecDeque::retain_back), above
+  # nixpkgs 26.05's default 1.95, which also carries 1.100.
+  codexRustChannel =
+    (builtins.fromTOML (builtins.readFile "${codexRs}/rust-toolchain.toml")).toolchain.channel;
+  codexRustPackages =
+    lib.findFirst (p: p != null && lib.versionAtLeast p.rustc.version codexRustChannel)
+      (throw "tasksolver: no Rust ${codexRustChannel} or newer (codex-rs/rust-toolchain.toml) in this package set; pass codexBase")
+      [
+        rustPackages
+        rustPackages_1_100
+      ];
+  upstreamCodex = callPackage codexRs {
+    version = codexVersion;
+    inherit (codexRustPackages) rustPlatform;
+  };
+
+  defaultCodexBase = upstreamCodex.overrideAttrs (old: {
     env = old.env // {
       LIBCLANG_PATH = "${lib.getLib libclang}/lib";
       # GCC's stringop-overflow false positive in BoringSSL's a_bitstr.cc.
