@@ -4,7 +4,7 @@
     "hash": "sha256-R49h2XSPQG7gOFsnXEeu11zvG1krZ/BY7aZcPJ3LVxc="
   },
   "kimiPnpm": {
-    "drv": "/nix/store/kq9skmlnhzqp29xsjp2bqa7jdnpxvn9h-tasksolver-kimi-code-pnpm-deps.drv",
+    "drv": "/nix/store/ah8yf4fil919w1vx632rgd2mvf7iawna-tasksolver-kimi-code-pnpm-deps.drv",
     "hash": "sha256-sWNijLU+2oAEQzagmWSd9oVH6MvxT4rQjmHDUUrheQk="
   },
   "rustyV8": {
