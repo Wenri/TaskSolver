@@ -178,6 +178,11 @@ class GraphEditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _read_graph(self.source)
 
+    def test_a_program_compiled_ahead_of_time_is_refused_by_name(self) -> None:
+        self.source.write_bytes(self.fixture.replace_u32(self.fixture.footer + 28, 1 << 14))
+        with self.assertRaisesRegex(ValueError, "compiled this program ahead of time"):
+            _read_graph(self.source)
+
     def test_unknown_javascript_encoding_and_unterminated_contents_are_rejected(self) -> None:
         encoding = bytearray(self.fixture.data)
         encoding[self.fixture.records[0] + 48] = 2

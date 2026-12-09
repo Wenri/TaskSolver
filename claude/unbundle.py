@@ -33,6 +33,9 @@ PREFIX: Final = "/$bunfs/"
 RECORD_SIZE: Final = 52
 SOURCE_HASHES: Final = 1 << 5
 SUPPORTED_FLAGS: Final = (1 << 14) - 1
+# HAS_COMPILED_PROGRAM: the program was compiled ahead of time to machine code, and its
+# JavaScript modules carry no source (Claude Code 2.1.339 and later).
+COMPILED_PROGRAM: Final = 1 << 14
 # Minified JavaScript identifiers. Every source contract below is anchored on property names
 # and string literals, captures the minified names it needs, and must match exactly once.
 IDENTIFIER: Final = r"[A-Za-z_$][\w$]*"
@@ -125,6 +128,9 @@ def _read_graph(binary: Path) -> BunGraph:
     table_length = _u32(payload, footer + 12)
     entry = _u32(payload, footer + 16)
     flags = _u32(payload, footer + 28)
+    if flags & COMPILED_PROGRAM:
+        raise ValueError("Bun compiled this program ahead of time (HAS_COMPILED_PROGRAM): "
+                         "its modules carry no JavaScript source to unbundle")
     if flags & ~SUPPORTED_FLAGS:
         raise ValueError("Unsupported Bun graph flags")
     if not table_length or table_length % RECORD_SIZE or table + table_length > footer:

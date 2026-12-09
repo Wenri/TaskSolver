@@ -63,7 +63,9 @@ from the executable and unmaps it: in Bun 1.4's layout the writable load segment
 shrinks back to its native sections, and in the layout of Bun's ahead-of-time
 compiler (`PT_BUN_PAYLOAD` with its own pieces) the reserved headers go back to
 `PT_NULL`. A payload of compiled machine code has no source to patch, so bun_graph
-refuses to extract it. Statically linked native helpers such as
+refuses to extract it, and `unbundle` refuses a graph whose `HAS_COMPILED_PROGRAM`
+flag says so (Claude Code 2.1.339 and later: empty JavaScript modules, the program in
+one `BUNAOT01` image bound to the executable's build ID). Statically linked native helpers such as
 ripgrep and bfs remain in the private runtime; the launcher preserves their
 `argv[0]` dispatch. Native `.node` modules are separate files under `modules/`, resolved both
 through `tasksolver-resolver.mjs` (`import` / `import.meta.require`) and by relocating Claude
