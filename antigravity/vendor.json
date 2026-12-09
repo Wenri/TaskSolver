@@ -1,9 +1,9 @@
 {
   "cli": {
-    "version": "1.5.25",
-    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.25-4542227695927296/linux-x64/cli_linux_x64.tar.gz",
-    "archive_sha512": "b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a",
-    "sha512": "3afb779fca0cb93075a58dc5a1629f8ed60fd4a9d9c956ced0deeabd5afbdf70ef22e660e7fc02eeeebefbd9c21f1c34dc0bf2e03b7a7b3a2bf4d948dddd6616",
-    "size": 318768104
+    "version": "1.5.27",
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/linux-x64/cli_linux_x64.tar.gz",
+    "archive_sha512": "10e4b681c388e020d56f25e07c1838d5dee2a23a57b2cd36bc354c02a58d212b6cbc3b0b7e713c8acd697ac1e74317abbd60aeebb6351ae21c3a158c7ecef8be",
+    "sha512": "83529d226cdc4baf5a7bc5239ac19c7a3643b80d3b879b1942af14331a3ca0acd5463d6052512ee38f5735dcea5f20f239088cbd9271963d3e18fb61373940c8",
+    "size": 323187688
   }
 }
