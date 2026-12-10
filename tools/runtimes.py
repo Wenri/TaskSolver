@@ -111,7 +111,9 @@ class Tree:
 
 # Kimi Code's emit sites (kimi/README.md): the request path, agent/loop/requestObservation.ts
 # (agent/loop/loopService.ts in 2.7.0–2.8.x, agent/loop/requester.ts in 2.5.0–2.6.x,
-# agent/llmRequester/llmRequesterService.ts before 2.5.0), and the wire journal.
+# agent/llmRequester/llmRequesterService.ts before 2.5.0), and the wire journal, wire/wireService.ts
+# (WireService.appendRecord since 2.10.0, whose appendOpened also re-applies the appends a stale
+# rewrite deferred; appendRecordLow before). A file matching more than one group takes the first.
 _KIMI_HOOKS: Final = (
     (
         Hook(r"import \{ createHash \} from 'node:crypto';",
@@ -143,6 +145,12 @@ _KIMI_HOOKS: Final = (
         Hook(r"(?P<indent>\s*)(?:const )?recorded = this\.recordRequest\((?P<input>\w+)\);",
              "{indent}wiretapEmitRequest({input});"),
         Hook(r"(?P<indent>\s*)switch \(event\.type\) \{", "{indent}wiretapEmitEvent(event);", before=True),
+    ),
+    (
+        Hook(r"import \{ onUnexpectedError \} from '#/_base/errors/unexpectedError';",
+             "import { wiretapEmitWireRecord } from '#/wiretap/wiretap';"),
+        Hook(r"(?P<indent>\s*)if \(this\.appendsDuringScan !== undefined\) \{",
+             "{indent}wiretapEmitWireRecord(prepared.runtime, this.wireScope);", before=True),
     ),
     (
         Hook(r"import \{ onUnexpectedError \} from '#/_base/errors/unexpectedError';",

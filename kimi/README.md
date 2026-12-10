@@ -42,8 +42,10 @@ no-op-safe) plus **three one-line emit sites**:
   `LlmRunEvent` (`part`/`usage`/`timing`/`finish` via `wiretapEmitRunEvent`: a `part` for each
   `llm.delta.part`, named `llm.streaming.part` before 2.8.0, and the rest from the `done` outcome
   of `llm.ended`).
-- `wire/wireService.ts` `appendRecordLow()` → `kimi_wire` (every appended wire-journal record
-  + its agent scope; reading/restoring the journal does not emit records).
+- `wire/wireService.ts` `appendRecord()` (`appendRecordLow()` before 2.10.0) → `kimi_wire` (every
+  appended wire-journal record in its runtime form + its agent scope, once: 2.10.0's
+  `appendOpened()` re-applies the appends a stale rewrite deferred; reading/restoring the journal
+  does not emit records).
 
 The ESM build config also bundles the CLI's runtime dependencies (`ws`, `qrcode`, `chokidar`; tsdown
 otherwise leaves `package.json` dependencies external) and embeds the CLI version, so the wheel

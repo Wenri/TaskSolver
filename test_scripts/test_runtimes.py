@@ -468,6 +468,56 @@ class HookTests(unittest.TestCase):
         )
         self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[0], hooked))
 
+    def test_kimi_wire_journal_hook_follows_each_release_shape(self) -> None:
+        # A conflicted file takes the first group that places (as _rehook does). 2.10.0 replaced
+        # appendRecordLow(record) with a PreparedAppend that appendOpened applies, and appendOpened
+        # runs again for the appends a stale rewrite deferred, so the emit moved to appendRecord:
+        # once per record, the runtime form appendRecordLow emitted. 2.10.0 still has
+        # `this.lines += 1;`, where the earlier group would emit an undefined `record`.
+        def first_placement(source: str) -> list[str]:
+            for group in runtimes._KIMI_HOOKS:
+                if (hooked := runtimes.apply_hooks(group, source)) is not None:
+                    self.assertIsNone(runtimes.apply_hooks(group, hooked), "hooked twice")
+                    return hooked.splitlines()
+            self.fail("no hook group places in this file")
+
+        imports = "import { onUnexpectedError } from '#/_base/errors/unexpectedError';\n"
+        current = (
+            imports
+            + "export class WireService {\n"
+            "  appendRecord(record: WireRecord, dehydrate?: RecordDehydrator): void {\n"
+            "    const output = dehydrate === undefined ? record : dehydrate(record, transform);\n"
+            "    const prepared: PreparedAppend = { persistent: toPersistentWireRecord(output), runtime: output, blobs };\n"
+            "    if (this.appendsDuringScan !== undefined) {\n"
+            "      this.appendsDuringScan.push(prepared);\n"
+            "      return;\n"
+            "    }\n"
+            "    this.appendOpened(prepared);\n"
+            "  }\n"
+            "  private appendOpened(item: PreparedAppend): void {\n"
+            "    this.lines += 1;\n"
+            "  }\n"
+            "}\n"
+        )
+        lines = first_placement(current)
+        self.assertEqual(lines[1], "import { wiretapEmitWireRecord } from '#/wiretap/wiretap';")
+        self.assertEqual(lines[lines.index("    if (this.appendsDuringScan !== undefined) {") - 1],
+                         "    wiretapEmitWireRecord(prepared.runtime, this.wireScope);")
+        self.assertNotIn("    wiretapEmitWireRecord(record, this.wireScope);", lines)
+
+        earlier = (
+            imports
+            + "export class WireService {\n"
+            "  private appendRecordLow(record: WireRecord): void {\n"
+            "    this.log.append(this.wireScope, AGENT_WIRE_RECORD_KEY, toPersistentWireRecord(record), {});\n"
+            "    this.lines += 1;\n"
+            "  }\n"
+            "}\n"
+        )
+        lines = first_placement(earlier)
+        self.assertEqual(lines[lines.index("    this.lines += 1;") - 1],
+                         "    wiretapEmitWireRecord(record, this.wireScope);")
+
 
 class ShelveTests(unittest.TestCase):
     def test_shelve_commits_the_attempt_and_restores_the_runtime(self) -> None:
