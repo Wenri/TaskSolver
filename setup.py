@@ -169,9 +169,9 @@ class BuildPyNative(build_py):
         #    pnpm 10). The vis-web asset is stubbed — it only feeds `kimi vis` — so the
         #    vite/tailwind prebuild is skipped; invoking tsdown directly (not `pnpm run build`)
         #    also skips the darwin/win32 native-asset copy and the dist-web check, neither of
-        #    which the linked Linux CLI needs. tsdown produces
-        #    dist/main.mjs plus its sibling search-worker.mjs, which the ESM runtime resolves
-        #    beside the main bundle. The minidb worker remains SEA-only.
+        #    which the linked Linux CLI needs. tsdown produces dist/main.mjs, the whole CLI:
+        #    since 2.10.0 its session index is node:sqlite in an eval'd worker, with no sibling
+        #    worker file (2.10.0 removed full-text search and its search worker).
         #    Idempotent: pnpm/tsdown no-op when nothing changed.
         stub = os.path.join(vendor, "apps", "kimi-code", "src", "generated", "vis-web-asset.ts")
         if not os.path.exists(stub):
@@ -193,8 +193,6 @@ class BuildPyNative(build_py):
             install.append("--store-dir=" + os.path.join(root, ".pixi", "pnpm-store"))
         subprocess.run(install, cwd=vendor, env=env, check=True)
         subprocess.run([*pnpm, "exec", "tsdown"], cwd=app, env=env, check=True)
-        subprocess.run([*pnpm, "exec", "tsdown", "--config", "tsdown.dist-worker.config.ts"],
-                       cwd=app, env=env, check=True)
         # 2) The N-API addon hosting the wirecap bridge (embedded CPython). Builds its own copy
         #    of libwirecap_bridge.a (kimi/native adds ../../wirecap/native as a subdirectory), so
         #    it does not depend on the antigravity build tree.
@@ -211,7 +209,6 @@ class BuildPyNative(build_py):
             (os.path.join(root, "antigravity", "vendor", "agy"),            "pyagy", "agy",            False),
             (os.path.join(root, "codex", "vendor", "codex-rs", "target", "release", "codex"), "pycodex", "codex", True),  # what debug info remains (_build_codex omits codex's own)
             (os.path.join(root, "kimi", "vendor", "kimi-code", "apps", "kimi-code", "dist", "main.mjs"), "pykimi", "main.mjs", False),
-            (os.path.join(root, "kimi", "vendor", "kimi-code", "apps", "kimi-code", "dist", "search-worker.mjs"), "pykimi", "search-worker.mjs", False),
             (os.path.join(root, "kimi", "native", "build", "wirecap_node.node"), "pykimi", "wirecap_node.node", False),
         ]
 

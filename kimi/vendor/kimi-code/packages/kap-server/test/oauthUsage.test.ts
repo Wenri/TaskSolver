@@ -16,7 +16,7 @@ import {
   type ManagedUserInfoResult,
   type OAuthManagedWorkspacesResult,
   type OAuthWorkspaceSwitchResponse,
-} from '@moonshot-ai/agent-core-v2/app/auth/oauthProtocol';
+} from '@moonshot-ai/agent-core-v2/features/auth/oauthProtocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type RunningServer, startServer } from '../src/start';
@@ -53,6 +53,8 @@ describe('server-v2 GET /api/v1/oauth/usage', () => {
   function oauthStub(getManagedUsage: IOAuthServiceType['getManagedUsage']): IOAuthServiceType {
     return {
       _serviceBrand: undefined,
+      onDidChangeIdentity: () => ({ dispose: () => {} }),
+      notifyIdentityChanged: () => {},
       startLogin: async () => {
         throw new Error('unused');
       },
@@ -179,6 +181,8 @@ describe('server-v2 GET /api/v1/oauth/userinfo', () => {
   function oauthStub(getManagedUserInfo: IOAuthServiceType['getManagedUserInfo']): IOAuthServiceType {
     return {
       _serviceBrand: undefined,
+      onDidChangeIdentity: () => ({ dispose: () => {} }),
+      notifyIdentityChanged: () => {},
       startLogin: async () => {
         throw new Error('unused');
       },
@@ -334,6 +338,8 @@ describe('server-v2 /api/v1/oauth/workspaces and /switch', () => {
       getRegion: () => 'mainland-cn',
       getRegionAsync: async () => 'mainland-cn',
       ...overrides,
+      onDidChangeIdentity: overrides.onDidChangeIdentity ?? (() => ({ dispose: () => {} })),
+      notifyIdentityChanged: overrides.notifyIdentityChanged ?? (() => {}),
     };
   }
 
@@ -408,6 +414,49 @@ describe('server-v2 /api/v1/oauth/workspaces and /switch', () => {
           nickname: 'Alex',
           roles: ['ROLE_MEMBER'],
         },
+      ],
+    });
+  });
+
+  it('serves unnamed business workspaces through the oauth workspaces route', async () => {
+    const listManagedWorkspaces = vi.fn(async () => ({
+      kind: 'ok' as const,
+      workspaces: [
+        {
+          kind: 'personal' as const,
+          key: 'personal',
+          name: 'Alex',
+          current: false,
+          disabled: false,
+          switchable: true,
+          roles: ['ROLE_OWNER'],
+        },
+        {
+          kind: 'business' as const,
+          key: 'business:biz_unnamed',
+          business_id: 'biz_unnamed',
+          name: '',
+          status: 'STATUS_ACTIVE',
+          current: true,
+          disabled: false,
+          switchable: true,
+          roles: ['ROLE_OWNER'],
+        },
+      ],
+    }));
+    await boot([[IOAuthService, oauthStub({ listManagedWorkspaces })]] as unknown as ScopeSeed);
+
+    const res = await fetch(`${base}/api/v1/oauth/workspaces`, {
+      headers: authHeaders(server as RunningServer),
+    } as never);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Envelope<OAuthManagedWorkspacesResult>;
+    expect(body.code).toBe(0);
+    expect(oauthManagedWorkspacesResultSchema.parse(body.data)).toMatchObject({
+      kind: 'ok',
+      workspaces: [
+        { kind: 'personal', name: 'Alex' },
+        { kind: 'business', business_id: 'biz_unnamed', name: '', current: true },
       ],
     });
   });

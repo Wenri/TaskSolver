@@ -190,6 +190,7 @@ export class SessionManager implements ISessionManager {
     if (workDir !== undefined && !remote) await this.assertUsableWorkDir(workDir);
     const lease = await this.projects.acquire(
       options.workspaceId === undefined ? { cwd: workDir } : { workspaceId: options.workspaceId },
+      options.clientKind,
     );
     try {
       if (!remote) {
@@ -582,7 +583,7 @@ export class SessionManager implements ISessionManager {
     if (summary === undefined) return undefined;
     await this.environments.ready;
     return unlessProjectGone(
-      this.controllerForWorkspace({ workspaceId: summary.workspaceId, reviveFrom: summary.cwd }),
+      this.controllerForWorkspace({ workspaceId: summary.projectId, reviveFrom: summary.cwd }),
     );
   }
 }

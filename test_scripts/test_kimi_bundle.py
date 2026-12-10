@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Offline smoke test for the built Kimi artifacts staged inside a Python package.
 
-No model, credentials, or network: the CLI only reports its version, and its search
-worker opens an empty temporary index. Running outside the checkout catches bare
-npm imports and missing sibling workers that source-tree runs hide. Skips when the
-native build artifacts or Node runtime are absent.
+No model, credentials, or network: the CLI only reports its version. Running outside
+the checkout catches bare npm imports and missing sibling files that source-tree runs
+hide. Kimi Code 2.10.0 dropped the search worker that was main.mjs's one sibling (its
+session index is node:sqlite in an eval'd worker). Skips when the native build
+artifacts or Node runtime are absent.
 
     python3 test_scripts/test_kimi_bundle.py
 """
@@ -30,7 +31,6 @@ NODE: Final = shutil.which("node")
 DIST: Final = ROOT / "kimi/vendor/kimi-code/apps/kimi-code/dist"
 ARTIFACTS: Final = {
     "main.mjs": DIST / "main.mjs",
-    "search-worker.mjs": DIST / "search-worker.mjs",
     "wirecap_node.node": ROOT / "kimi/native/build/wirecap_node.node",
 }
 
@@ -132,64 +132,8 @@ def main() -> None:
             ),
             flush=True,
         )
-        script: Final = sandbox / "worker-smoke.mjs"
-        script.write_text("""
-    import assert from 'node:assert/strict';
-    import { Worker } from 'node:worker_threads';
-    import { once } from 'node:events';
-    import { pathToFileURL } from 'node:url';
-    const [entry, dir] = process.argv.slice(2);
-    const worker = new Worker(pathToFileURL(entry), { workerData: { dir, bootSalt: 'offline-package-validation' } });
-    const deadline = setTimeout(() => { console.error('worker timeout'); process.exit(1); }, 20000);
-    let phase = 0;
-    worker.on('error', (err) => { console.error(err); process.exit(1); });
-    worker.on('message', (event) => {
-      if (event.type === 'error') { console.error(event); process.exit(1); }
-      if (event.type === 'ready') {
-        assert.equal(event.v, 1);
-        console.log('PASS: staged search worker starts without source packages');
-        phase = 1;
-        worker.postMessage({ id: 1, v: 1, type: 'open' });
-      } else if (event.type === 'result' && event.id === 1) {
-        assert.equal(event.result.readOnly, false);
-        console.log('PASS: staged search worker opens its index');
-        phase = 2;
-        worker.postMessage({ id: 2, v: 1, type: 'status' });
-      } else if (event.type === 'result' && event.id === 2) {
-        assert.equal(event.result.documents, 0);
-        assert.equal(event.result.sessions, 0);
-        console.log('PASS: staged search worker returns empty-index status');
-        phase = 3;
-        worker.postMessage({ id: 3, v: 1, type: 'close' });
-      } else if (event.type === 'result' && event.id === 3) {
-        assert.equal(event.result, null);
-        phase = 4;
-      }
-    });
-    const [code] = await once(worker, 'exit');
-    clearTimeout(deadline);
-    assert.equal(code, 0);
-    assert.equal(phase, 4);
-    console.log('PASS: staged search worker closes cleanly');
-    """)
-        worker: Final = subprocess.run(
-            [
-                str(NODE),
-                str(script),
-                str(bundle_dir / "search-worker.mjs"),
-                str(sandbox / "index"),
-            ],
-            cwd=sandbox,
-            env=clean_env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=25,
-        )
-        print(worker.stdout, end="", flush=True)
-        assert worker.returncode == 0
         assert version_ok
-    print("PASS: 9 offline package-artifact checks")
+    print("PASS: 4 offline package-artifact checks")
 
 
 if __name__ == "__main__":

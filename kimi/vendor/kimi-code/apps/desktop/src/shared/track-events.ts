@@ -21,7 +21,7 @@ const forcedUpgradeProperties = {
   current_version: shortStringSchema,
   minimum_version: shortStringSchema,
   target_version: optionalCappedStringSchema,
-  channel: z.enum(['stable', 'canary']),
+  channel: z.enum(['latest', 'canary', 'stable']),
 };
 
 const feedbackClientErrorProperties = {
@@ -45,6 +45,21 @@ const shortcutBindingChangedPropertiesSchema = z.discriminatedUnion('op', [
 
 const fontModeSchema = z.enum(['same', 'system', 'kimi', 'custom']);
 
+const worktreeAvailabilitySchema = z.enum(['available', 'loading', 'not_git_repo', 'remote_host', 'check_failed']);
+
+const worktreeUnavailableReasonSchema = z.enum([
+  'loading',
+  'remote_host',
+  'not_git_repo',
+  'repo_subdirectory',
+  'invalid_git_metadata',
+  'empty_repo',
+  'git_unavailable',
+  'git_check_failed',
+  'repo_check_failed',
+  'request_failed',
+]);
+
 const settingsChangedPropertiesSchema = z.discriminatedUnion('key', [
   z.object({ key: z.literal('language'), value: z.enum(['en', 'zh']), ...settingsSourcePanel }),
   z.object({ key: z.literal('theme'), value: z.enum(['system', 'light', 'dark']), ...settingsSourcePanel }),
@@ -63,6 +78,7 @@ const settingsChangedPropertiesSchema = z.discriminatedUnion('key', [
   z.object({ key: z.literal('prompt-prediction'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),
   z.object({ key: z.literal('tower'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),
   z.object({ key: z.literal('wait-for'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),
+  z.object({ key: z.literal('read-media-merged'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),
   z.object({ key: z.literal('native-title-bar'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),
   z.object({ key: z.literal('update-auto-download'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),
   z.object({ key: z.literal('browser-autoplay'), value: z.enum(['allow', 'block']), ...settingsSourcePanel }),
@@ -101,7 +117,7 @@ export const rendererTrackEventSchema = z.discriminatedUnion('event', [
     event: z.literal('update_prompt_shown'),
     properties: z.object({
       version: optionalCappedStringSchema,
-      channel: z.enum(['stable', 'canary']).optional().catch(undefined),
+      channel: z.enum(['latest', 'canary', 'stable']).optional().catch(undefined),
     }),
   }),
   z.object({
@@ -109,7 +125,32 @@ export const rendererTrackEventSchema = z.discriminatedUnion('event', [
     properties: z.object({
       action: z.enum(['skip', 'download', 'restart', 'retry', 'open-installer']),
       version: optionalCappedStringSchema,
-      channel: z.enum(['stable', 'canary']).optional().catch(undefined),
+      channel: z.enum(['latest', 'canary', 'stable']).optional().catch(undefined),
+    }),
+  }),
+  z.object({
+    event: z.literal('cli_session_import_notice_shown'),
+    properties: z.object({}),
+  }),
+  z.object({
+    event: z.literal('cli_session_import_notice_action'),
+    properties: z.object({
+      action: z.enum(['acknowledge', 'dismiss']),
+    }),
+  }),
+  z.object({
+    event: z.literal('cli_session_import_dialog_opened'),
+    properties: z.object({
+      source: z.enum(['sidebar_menu']),
+      candidate_count_bucket: z.enum(['0', '1-3', '4-10', '11-30', '31+']),
+    }),
+  }),
+  z.object({
+    event: z.literal('cli_session_import_completed'),
+    properties: z.object({
+      selected_count_bucket: z.enum(['0', '1-3', '4-10', '11-30', '31+']),
+      succeeded_count_bucket: z.enum(['0', '1-3', '4-10', '11-30', '31+']),
+      failed_count_bucket: z.enum(['0', '1-3', '4-10', '11-30', '31+']),
     }),
   }),
   z.object({
@@ -312,6 +353,18 @@ export const rendererTrackEventSchema = z.discriminatedUnion('event', [
     properties: z.object({
       source: z.enum(['new_session_picker', 'cli_flag', 'slash_command']),
       available: z.boolean(),
+      availability: worktreeAvailabilitySchema.optional().catch(undefined),
+      unavailable_reason: worktreeUnavailableReasonSchema.optional().catch(undefined),
+    }),
+  }),
+  z.object({
+    event: z.literal('worktree_entry_selector_opened'),
+    properties: z.object({
+      current_environment: z.enum(['local', 'worktree']),
+      worktree_available: z.boolean(),
+      availability: worktreeAvailabilitySchema,
+      unavailable_reason: worktreeUnavailableReasonSchema.optional().catch(undefined),
+      has_cached_check: optionalBooleanSchema,
     }),
   }),
   z.object({

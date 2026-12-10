@@ -82,13 +82,13 @@ Built by **`pixi install`** (setup.py's `_build_kimi`; the addon compiles its ow
    `vis-web-asset.ts` is written so the vite/tailwind prebuild is skipped (breaks only
    `kimi vis`); invoking tsdown directly (not `pnpm run build`) also skips the darwin/win32
    native-asset copy and the dist-web check. This emits
-   `vendor/kimi-code/apps/kimi-code/dist/main.mjs`. A second tsdown invocation with
-   `tsdown.dist-worker.config.ts` builds the required sibling `dist/search-worker.mjs`;
-   the minidb worker remains SEA-only.
+   `vendor/kimi-code/apps/kimi-code/dist/main.mjs`, the whole CLI: 2.10.0 removed full-text
+   search with its sibling search worker, and the session index is `node:sqlite` in an
+   eval'd worker.
 2. the addon — `cmake … kimi/native` → `native/build/wirecap_node.node`, built with GCC LTO
    across the addon and its bridge copy (`TASKSOLVER_LTO`, default on).
 
-All are bundled into the wheel at `pykimi/vendor/{main.mjs,search-worker.mjs,wirecap_node.node}` and resolved
+Both are bundled into the wheel at `pykimi/vendor/{main.mjs,wirecap_node.node}` and resolved
 package-only (`wirecap.runtime.vendor.vendored`). The build is **required, with no skip/opt-out**.
 The workspace pins Node.js 26 to satisfy the frozen dependency graph (which excludes Node.js 25).
 Node supplies node + npm/npx for pnpm and the N-API headers at
@@ -221,10 +221,9 @@ pixi run python test_scripts/test_kimi_capture.py
 ```
 
 `test_kimi_bundle.py` stages the artifacts through the package's bundling step, then runs outside
-the checkout with no `node_modules`: Python artifact resolution, CLI `--version`, and the sibling
-search worker opening an empty index. It catches missing npm dependencies or workers that a
-source-tree launch can hide. It skips when the build/runtime is absent and fails on a partial
-artifact set. `test_kimi_capture.py` runs one `pykimi.ask` print-mode turn of the real bundle
+the checkout with no `node_modules`: Python artifact resolution and CLI `--version`. It catches
+missing npm dependencies or sibling files that a source-tree launch can hide. It skips when the
+build/runtime is absent and fails on a partial artifact set. `test_kimi_capture.py` runs one `pykimi.ask` print-mode turn of the real bundle
 and addon against an OpenAI-compatible model on loopback (the `KIMI_MODEL_*` family, a scoped
 `kimi_home`). It checks each emit site: the `kimi_request` with the prompt, `kimi_wire`
 records, and the decoded `kimi_turn` (answer, usage, the streamed parts, the finish event).

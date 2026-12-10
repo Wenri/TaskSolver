@@ -32,7 +32,7 @@ import type {
 import { FakeEnvironment } from '@moonshot-ai/agent-core-v2/environment/fakeEnvironment';
 import { HostFileSystem } from '@moonshot-ai/agent-core-v2/os/backends/node-local/hostFsService';
 import { HostProcessService } from '@moonshot-ai/agent-core-v2/os/backends/node-local/hostProcessService';
-import { slashPathOf } from '@moonshot-ai/testkit/fixtures';
+import { removeDirectory, slashPathOf } from '@moonshot-ai/testkit/fixtures';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type RunningServer, startServer } from '../src/start';
@@ -84,7 +84,7 @@ describe('server-v2 /api/v1/debug RPC', () => {
       server = undefined;
     }
     if (home !== undefined) {
-      await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 } as never);
+      await removeDirectory(home);
       home = undefined;
     }
   });
@@ -246,7 +246,7 @@ describe('server-v2 /api/v1/debug RPC', () => {
     await createMainAgent(sessionId);
     const summary = await server!.core.accessor.get(ISessionIndex).get(sessionId);
     expect(summary).toBeDefined();
-    const workspaceId = summary!.workspaceId;
+    const workspaceId = summary!.projectId;
 
     const workspace = await call<ProjectInstanceSnapshot>(
       'GET',
@@ -340,7 +340,7 @@ describe('server-v2 /api/v1/debug RPC', () => {
     const { body } = await call<number>(
       'POST',
       rpc('core', ISessionIndex, 'count'),
-      [{ workspaceIds: [created.body.data.id] }],
+      [{ projectIds: [created.body.data.id] }],
     );
     expect(body.code).toBe(0);
     expect(body.data).toBeGreaterThanOrEqual(1);
@@ -740,7 +740,7 @@ describe('server-v2 /api/v1/debug RPC auth', () => {
       server = undefined;
     }
     if (home !== undefined) {
-      await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 } as never);
+      await removeDirectory(home);
       home = undefined;
     }
   });
@@ -808,7 +808,7 @@ describe('server-v2 /api/v1/debug RPC (dev-only, whitelist-free)', () => {
       server = undefined;
     }
     if (home !== undefined) {
-      await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 } as never);
+      await removeDirectory(home);
       home = undefined;
     }
   });

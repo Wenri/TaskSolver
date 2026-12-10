@@ -37,6 +37,8 @@ import type {
   AppPluginMarketplaceEntry,
   AppPluginSummary,
   AppSession,
+  AppSessionProfileUpdate,
+  UpdateSessionInput,
   AppSessionRatingReport,
   AppSessionRatingOffer,
   ServerMeta,
@@ -49,6 +51,10 @@ import type {
   AppSshConfigHosts,
   AppProviderCopyResult,
   AppWorkspace,
+  AppClientKind,
+  AppImportableSessionsPage,
+  AppVisibilityClientKind,
+  ListImportableSessionsOptions,
   ApprovalResponse,
   DeleteProviderResult,
   FsBrowseResult,
@@ -178,6 +184,7 @@ import {
   toWorktreeLookup,
 } from './mappers';
 import type {
+  WireAgentState,
   WireAuthResult,
   WireCapabilityStatus,
   WireCatalogProvider,
@@ -243,6 +250,10 @@ import type {
 } from './wire';
 import { DaemonEventSocket } from './ws';
 import type { ConversationTurnsPage } from '../../conversation/types';
+
+function nonEmpty(value: string | undefined): string | undefined {
+  return value === undefined || value.length === 0 ? undefined : value;
+}
 
 function safeExportFileName(contentDisposition: string | undefined, fallback: string): string {
   if (contentDisposition === undefined) return fallback;
@@ -647,22 +658,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
     return toAppSession(data);
   }
 
-  async updateSession(
-    sessionId: string,
-    input: {
-      title?: string;
-      cwd?: string;
-      model?: string;
-      permissionMode?: string;
-      planMode?: boolean;
-      swarmMode?: boolean;
-      towerMode?: boolean;
-      towerBase?: string;
-      goalObjective?: string;
-      goalControl?: 'pause' | 'resume' | 'cancel' | 'edit';
-      thinking?: string;
-    },
-  ): Promise<AppSession> {
+  async updateSession(sessionId: string, input: UpdateSessionInput): Promise<AppSessionProfileUpdate> {
     const body: Record<string, unknown> = {};
     if (input.title !== undefined) body['title'] = input.title;
     if (input.cwd !== undefined) body['metadata'] = { cwd: input.cwd };
@@ -677,11 +673,12 @@ export class DaemonKimiWebApi implements KimiWebApi {
     if (input.goalControl !== undefined) agentConfig['goal_control'] = input.goalControl;
     if (input.thinking !== undefined) agentConfig['thinking'] = input.thinking;
     if (Object.keys(agentConfig).length > 0) body['agent_config'] = agentConfig;
-    const data = await this.http.post<{ session: WireSession }>(
+    const data = await this.http.post<{ session: WireSession; agent?: WireAgentState }>(
       `/sessions/${encodeURIComponent(sessionId)}/profile`,
       body,
     );
-    return toAppSession(data.session);
+    const session = toAppSession(data.session);
+    return data.agent === undefined ? { session } : { session, agent: toAppAgentState(data.agent) };
   }
 
   async evaluateSessionRating(sessionId: string, turnId: string): Promise<AppSessionRatingOffer | null> {
@@ -798,6 +795,62 @@ export class DaemonKimiWebApi implements KimiWebApi {
 
   async restoreSessions(ids: string[]): Promise<BatchSessionResponse> {
     return this.http.post<WireBatchSessionResponse>('/sessions:restore', { ids });
+  }
+
+  async listImportableSessions(options: ListImportableSessionsOptions): Promise<AppImportableSessionsPage> {
+    const data = await this.http.get<{
+      total: number;
+      groups: {
+        key: string;
+        cwd?: string;
+        workspace_id: string;
+        total: number;
+        items: {
+          id: string;
+          title?: string;
+          client_kind?: AppClientKind;
+          workspace_id: string;
+          cwd?: string;
+          updated_at: string;
+          archived: boolean;
+        }[];
+      }[];
+      next_cursor?: string;
+    }>(
+      '/sessions:importable',
+      {
+        target: options.target,
+        client_kinds: options.clientKinds,
+        q: nonEmpty(options.q),
+        session_id: nonEmpty(options.sessionId),
+        limit: options.limit,
+        cursor: nonEmpty(options.cursor),
+      },
+      { background: true },
+    );
+    return {
+      total: data.total,
+      groups: data.groups.map((group) => ({
+        key: group.key,
+        cwd: group.cwd,
+        workspaceId: group.workspace_id,
+        total: group.total,
+        items: group.items.map((item) => ({
+          id: item.id,
+          title: item.title,
+          clientKind: item.client_kind,
+          workspaceId: item.workspace_id,
+          cwd: item.cwd,
+          updatedAt: item.updated_at,
+          archived: item.archived,
+        })),
+      })),
+      nextCursor: data.next_cursor,
+    };
+  }
+
+  async importSessions(ids: string[], target: AppVisibilityClientKind): Promise<BatchSessionResponse> {
+    return this.http.post<WireBatchSessionResponse>('/sessions:import', { ids, target });
   }
 
   async createFeedback(input: CreateFeedbackInput): Promise<{ feedback_id: number }> {
@@ -2028,6 +2081,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
       experimental: 'experimental',
       telemetry: 'telemetry',
       disableFeedbackSurvey: 'disable_feedback_survey',
+      updateChannel: 'update_channel',
       raw: 'raw',
     };
     for (const [key, value] of Object.entries(patch)) {
@@ -2125,8 +2179,11 @@ export class DaemonKimiWebApi implements KimiWebApi {
     return { cancelled: data.cancelled, status: data.status };
   }
 
-  async logout(): Promise<{ loggedOut: boolean }> {
-    const data = await this.http.post<WireLogoutResult>('/oauth/logout', {});
+  async logout(options?: { readonly reason?: 'revoked' }): Promise<{ loggedOut: boolean }> {
+    const data = await this.http.post<WireLogoutResult>(
+      '/oauth/logout',
+      options?.reason === 'revoked' ? { reason: 'revoked' } : {},
+    );
     return { loggedOut: data.logged_out };
   }
 

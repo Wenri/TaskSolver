@@ -10,7 +10,7 @@ import {
   isKimiError,
   log,
   sameDir,
-} from '@moonshot-ai/kimi-code-sdk';
+} from '@moonshot-ai/kimi-code-sdk/lite';
 import type {
   ApprovalRequest,
   ApprovalResponse,
@@ -47,6 +47,7 @@ import {
 
 import { resolveAdditionalDirs, resolveLaunchPaths } from '#/cli/launch-paths';
 import type { CLIOptions } from '#/cli/options';
+import { signalExitCode } from '#/cli/run-prompt';
 import { MigrationScreenComponent, type MigrationScreenResult } from '#/migration/index';
 import { TuiModePromptController } from '#/tui/controllers/tui-mode-prompt';
 import { copyTextToClipboard } from '#/utils/clipboard/clipboard-text';
@@ -459,6 +460,7 @@ export class KimiTUI {
   private fdDownloadStarted = false;
   sessionEventUnsubscribe: (() => void) | undefined;
   cancelInFlight: (() => void) | undefined;
+  private promptBeforeTurn: { readonly promptId: string; cancelRequested: boolean } | undefined;
   deferUserMessages = false;
   aborted = false;
   lastCompactionTrigger: CompactionStartedEvent['trigger'] | undefined;
@@ -1430,7 +1432,6 @@ export class KimiTUI {
     if (this.isShuttingDown) return;
     this.isShuttingDown = true;
     this.programResume.clearForExit();
-    this.unregisterSignalHandlers();
     this.aborted = true;
     const removeForceExitListener = this.state.ui.addInputListener((data) => {
       if (!matchesKey(data, Key.ctrl('c'))) return undefined;
@@ -1498,6 +1499,7 @@ export class KimiTUI {
       try {
         this.stopUiForExit();
       } catch {}
+      this.unregisterSignalHandlers();
     }
     if (this.onExit) {
       await this.onExit(exitCode);
@@ -1517,6 +1519,7 @@ export class KimiTUI {
     } catch {
       restoreTerminalModes();
     }
+    this.unregisterSignalHandlers();
     if (this.onExit) {
       void this.onExit(130);
     } else {
@@ -1527,24 +1530,30 @@ export class KimiTUI {
   private registerSignalHandlers(): void {
     this.unregisterSignalHandlers();
 
-    const signals: NodeJS.Signals[] = ['SIGTERM'];
+    const signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT'];
     if (process.platform !== 'win32') {
       signals.push('SIGHUP');
     }
 
     for (const signal of signals) {
+      const exitCode = signalExitCode(signal);
       const handler = (): void => {
-        this.programResume.preserveForSignal();
-        if (signal === 'SIGHUP') {
-          this.emergencyTerminalExit();
+        if (this.isShuttingDown) {
+          this.emergencyTerminalExit(exitCode);
           return;
         }
-        this.stop(143).then(
+        if (signal === 'SIGINT' && this.state.externalEditorRunning) return;
+        this.programResume.preserveForSignal();
+        if (signal === 'SIGHUP') {
+          this.emergencyTerminalExit(exitCode);
+          return;
+        }
+        this.stop(exitCode).then(
           () => {
-            process.exit(143);
+            process.exit(exitCode);
           },
           () => {
-            this.emergencyTerminalExit(143);
+            this.emergencyTerminalExit(exitCode);
           },
         );
       };
@@ -2053,9 +2062,11 @@ export class KimiTUI {
     };
     this.appendTranscriptEntry(entry);
     const skills = prepared.skills;
+    const promptId = randomUUID();
+    this.promptBeforeTurn = { promptId, cancelRequested: false };
     const request = this.trackPendingEntries(
       [entry],
-      this.dispatchPreparedInput(session, input, (parts) => session.promptWithSkills(parts, skills)),
+      this.dispatchPreparedInput(session, input, (parts) => session.promptWithSkills(parts, skills, { promptId })),
     );
     this.staging.trackDispatch(stagingLease, request, (error) => {
       const recovered = this.handlePromptConflict({
@@ -2624,10 +2635,12 @@ export class KimiTUI {
       });
       return;
     }
+    const promptId = submissionId ?? randomUUID();
+    this.promptBeforeTurn = { promptId, cancelRequested: false };
     const request = this.trackPendingEntries(
       [entry],
       this.dispatchPreparedInput(
-        session, sdkInput, (parts) => session.prompt(parts, { promptId: submissionId }),
+        session, sdkInput, (parts) => session.prompt(parts, { promptId }),
       ),
     );
     this.staging.trackDispatch(stagingLease, request, (error) => {
@@ -2951,6 +2964,27 @@ export class KimiTUI {
     return phase !== 'idle' && phase !== 'shell' && !this.state.appState.isCompacting;
   }
 
+  requestCancelBeforeTurn(): void {
+    if (this.promptBeforeTurn !== undefined) this.promptBeforeTurn.cancelRequested = true;
+  }
+
+  acknowledgePromptSubmitted(promptId: string): void {
+    const pending = this.promptBeforeTurn;
+    if (pending?.promptId !== promptId || !pending.cancelRequested) return;
+    void this.session?.cancel({ promptId }).catch(() => {});
+  }
+
+  settlePromptBeforeTurn(promptId: string): boolean {
+    if (this.promptBeforeTurn?.promptId !== promptId) return false;
+    this.promptBeforeTurn = undefined;
+    return true;
+  }
+
+  notePromptTurnStarted(promptId?: string): void {
+    if (this.promptBeforeTurn?.promptId !== promptId) return;
+    this.promptBeforeTurn = undefined;
+  }
+
   acknowledgePromptQueued(promptId: string): void {
     const request = this.queuedSteerRequests.get(promptId);
     if (request === undefined || request.admitted) return;
@@ -3137,6 +3171,11 @@ export class KimiTUI {
     }
     const startsNewTurn = this.state.appState.streamingPhase === 'idle';
     if (startsNewTurn) this.beginSessionRequest();
+    const skillPromptId =
+      prepared === undefined || queuedRequest !== undefined ? queuedRequest?.promptId : randomUUID();
+    if (startsNewTurn && skillPromptId !== undefined) {
+      this.promptBeforeTurn = { promptId: skillPromptId, cancelRequested: false };
+    }
     const steeredEntries: TranscriptEntry[] = input.map((item) => ({
       id: nextTranscriptId(),
       kind: 'user',
@@ -3168,7 +3207,7 @@ export class KimiTUI {
     if (currentTurnId !== undefined && prepared === undefined) this.staging.bindToTurn(stagingLease, currentTurnId);
     const dispatch = (items: readonly SteerInputItem[]) => {
       const payload = combineSteerInput(items);
-      this.notePendingSteer(steeredEntries, payload, queuedRequest?.promptId);
+      this.notePendingSteer(steeredEntries, payload, skillPromptId);
       if (!this.turnCanAcceptSteer()) this.setSteerEntriesPending(steeredEntries, false);
       const request = prepared === undefined
         ? queuedRequest === undefined
@@ -3176,7 +3215,7 @@ export class KimiTUI {
           : session.steer(payload, { promptId: queuedRequest.promptId })
         : session.promptWithSkills(payload, prepared.skills, {
             steerIfActive: true,
-            ...(queuedRequest === undefined ? {} : { promptId: queuedRequest.promptId }),
+            ...(skillPromptId === undefined ? {} : { promptId: skillPromptId }),
           });
       return request.then((result) => {
         this.applySteerSubmission(steeredEntries, result);

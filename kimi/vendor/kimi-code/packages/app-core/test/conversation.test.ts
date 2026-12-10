@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   conversationTurnError,
+  conversationTurnRetry,
   createConversationProjector,
   conversationToTurns,
   normalizeToolMedia,
@@ -238,16 +239,38 @@ describe('conversation turn state', () => {
     });
     expect(conversationTurnError(turn(0, [], { outcome: 'interrupted', end_reason: 'user_cancelled' }))).toBeUndefined();
   });
+
+  it('maps retry error details only while the turn is running', () => {
+    const retry = {
+      attempt: 1,
+      next_attempt: 2,
+      max_attempts: 10,
+      delay_ms: 4200,
+      error: { name: 'rate_limit', message: 'request reached user+model max RPM: 50', status_code: 429 },
+    };
+    expect(conversationTurnRetry(turn(0, [], { ...running, retry }))).toEqual({
+      failedAttempt: 1,
+      nextAttempt: 2,
+      maxAttempts: 10,
+      delayMs: 4200,
+      errorName: 'rate_limit',
+      errorMessage: 'request reached user+model max RPM: 50',
+      statusCode: 429,
+    });
+    expect(conversationTurnRetry(turn(0, [], { retry }))).toBeUndefined();
+    expect(conversationTurnRetry(turn(0, [], running))).toBeUndefined();
+    expect(conversationTurnRetry(undefined)).toBeUndefined();
+  });
 });
 
 describe('conversationToTurns', () => {
-  it('describes a ReadMediaFile image with its path, size and dimensions', () => {
+  it.each(['ReadMediaFile', 'Read'])('describes a %s image with its path, size and dimensions', (toolName) => {
     const media = { kind: 'image' as const, file_id: 'f_1', media_type: 'image/png' };
     const [read, other] = toolsOf(project([
       turn(0, [
         opener('p0', 'Look at the screenshot'),
         tool('read-1', {
-          name: 'ReadMediaFile',
+          name: toolName,
           input: { path: '/tmp/shot.png' },
           output: '<image path="/tmp/shot.png"></image>',
           note: 'Read image file. Mime type: image/png. Size: 123456 bytes. Original dimensions: 1920x1080 pixels.',
@@ -272,6 +295,25 @@ describe('conversationToTurns', () => {
       fileId: 'f_1',
       sessionId: 'session-1',
     });
+  });
+
+  it('leaves no result text when a ReadMediaFile result only wraps its image', () => {
+    const media = { kind: 'image' as const, file_id: 'f_1', media_type: 'image/png' };
+    const [read, other] = toolsOf(project([
+      turn(0, [
+        opener('p0', 'Look at the screenshot'),
+        tool('read-1', {
+          name: 'ReadMediaFile',
+          input: { path: '/tmp/shot.png' },
+          output: '<image path="/tmp/shot.png"></image>',
+          media: [media],
+        }),
+        tool('mcp-1', { name: 'mcp__screenshots__take', output: 'Size: 99 bytes', media: [media] }),
+      ]),
+    ]));
+
+    expect(read?.resultText).toBe('');
+    expect(other?.resultText).toBe('Size: 99 bytes');
   });
 
   it.each([

@@ -57,6 +57,7 @@ export interface AppTurnRetry {
   maxAttempts: number;
   delayMs: number;
   errorName?: string;
+  errorMessage?: string;
   statusCode?: number;
 }
 
@@ -70,6 +71,10 @@ export interface AppSessionUsage {
   contextLimit: number;
   turnCount: number;
 }
+
+export type AppClientKind = 'desktop' | 'desktop/rc' | 'cli' | 'cli/web' | 'cli/rc' | 'vscode' | 'acp';
+
+export type AppVisibilityClientKind = 'desktop' | 'cli' | 'vscode' | 'acp';
 
 export interface AppSession {
   id: string;
@@ -92,6 +97,8 @@ export interface AppSession {
   pullRequest?: { number: number; state: 'open' | 'closed' | 'merged'; url: string } | null;
   hostId?: string;
   worktree?: AppSessionWorktree;
+  clientKind?: AppClientKind;
+  visibility?: readonly AppVisibilityClientKind[];
 }
 
 export interface AppWorktreeBase {
@@ -217,12 +224,25 @@ export interface AppGitBranch {
   remoteSource?: AppGitBranchRemoteSource;
 }
 
+export type WorktreeUnavailableReason =
+  | 'loading'
+  | 'remote_host'
+  | 'not_git_repo'
+  | 'repo_subdirectory'
+  | 'invalid_git_metadata'
+  | 'empty_repo'
+  | 'git_unavailable'
+  | 'git_check_failed'
+  | 'repo_check_failed'
+  | 'request_failed';
+
 export interface WorkspaceGitBranches {
   isRepo: boolean;
   headBranch?: string;
   dirty: boolean;
   remotes: string[];
   branches: AppGitBranch[];
+  worktreeUnavailableReason?: WorktreeUnavailableReason;
 }
 
 export interface WorktreeList {
@@ -433,6 +453,39 @@ export interface BatchSessionResponse {
   failed: number;
 }
 
+export interface AppImportableSession {
+  id: string;
+  title?: string;
+  clientKind?: AppClientKind;
+  workspaceId: string;
+  cwd?: string;
+  updatedAt: string;
+  archived: boolean;
+}
+
+export interface AppImportableSessionGroup {
+  key: string;
+  cwd?: string;
+  workspaceId: string;
+  total: number;
+  items: AppImportableSession[];
+}
+
+export interface AppImportableSessionsPage {
+  total: number;
+  groups: AppImportableSessionGroup[];
+  nextCursor?: string;
+}
+
+export interface ListImportableSessionsOptions {
+  target: AppVisibilityClientKind;
+  clientKinds?: AppClientKind[];
+  q?: string;
+  sessionId?: string;
+  limit?: number;
+  cursor?: string;
+}
+
 export interface AppWorkspace {
   id: string;
   root: string;
@@ -442,6 +495,8 @@ export interface AppWorkspace {
   additionalDirs: string[];
   lastOpenedAt?: string;
   sessionCount: number;
+  clientKind?: AppClientKind;
+  visibility?: readonly AppVisibilityClientKind[];
 }
 
 export interface FsBrowseEntry {
@@ -681,6 +736,26 @@ export interface AppAgentState {
   planMode: boolean;
   swarmMode: boolean;
   towerMode: boolean;
+  profileRevision?: number;
+}
+
+export interface AppSessionProfileUpdate {
+  session: AppSession;
+  agent?: AppAgentState;
+}
+
+export interface UpdateSessionInput {
+  title?: string;
+  cwd?: string;
+  model?: string;
+  permissionMode?: string;
+  planMode?: boolean;
+  swarmMode?: boolean;
+  towerMode?: boolean;
+  towerBase?: string;
+  goalObjective?: string;
+  goalControl?: 'pause' | 'resume' | 'cancel' | 'edit';
+  thinking?: string;
 }
 
 export interface AppAgentUsage {
@@ -808,7 +883,7 @@ export interface AgentTurnsQuery {
 export interface KimiEventHandlers {
   onEvent(event: AppEvent, meta: KimiEventMeta): void;
   onError(code: number, msg: string, fatal: boolean): void;
-  onConnectionChange(connected: boolean): void;
+  onConnectionChange(connected: boolean, hostId?: string): void;
   onConversation?(sessionId: string, agentId: string, frame: ConversationFrame): void;
   onConversationFailed?(sessionId: string, code: number, msg: string): void;
   onTaskList?(sessionId: string, agentId: string, tasks: readonly SessionTask[]): void;
@@ -1059,6 +1134,7 @@ export interface AppConfig {
   experimental?: AppExperimentalConfig;
   telemetry?: boolean;
   disableFeedbackSurvey?: boolean;
+  updateChannel?: 'latest' | 'canary' | 'stable';
   raw?: Record<string, unknown>;
   warnings?: readonly { domain?: string; message: string }[];
 }
@@ -1339,7 +1415,7 @@ export interface KimiWebApi {
   listSessionGroups(input?: ListSessionGroupsInput, options?: ReadRequestOptions): Promise<SessionGroupsPage>;
   createSession(input: { title?: string; cwd?: string; model?: string; workspaceId?: string; planMode?: boolean; worktree?: AppWorktreeSetupRequest }): Promise<AppSession>;
   getSession(sessionId: string, options?: ReadRequestOptions): Promise<AppSession>;
-  updateSession(sessionId: string, input: { title?: string; cwd?: string; model?: string; permissionMode?: string; planMode?: boolean; swarmMode?: boolean; towerMode?: boolean; towerBase?: string; goalObjective?: string; goalControl?: 'pause' | 'resume' | 'cancel' | 'edit'; thinking?: string }): Promise<AppSession>;
+  updateSession(sessionId: string, input: UpdateSessionInput): Promise<AppSessionProfileUpdate>;
   evaluateSessionRating(sessionId: string, turnId: string): Promise<AppSessionRatingOffer | null>;
   reportSessionRating(sessionId: string, report: AppSessionRatingReport): Promise<void>;
   createFeedback(input: CreateFeedbackInput): Promise<{ feedback_id: number }>;
@@ -1366,6 +1442,8 @@ export interface KimiWebApi {
   sessionWorktreeAction(sessionId: string, action: SessionWorktreeAction, input?: SessionWorktreeRetryInput): Promise<AppSession>;
   archiveSessions(ids: string[]): Promise<BatchSessionResponse>;
   restoreSessions(ids: string[]): Promise<BatchSessionResponse>;
+  listImportableSessions(options: ListImportableSessionsOptions): Promise<AppImportableSessionsPage>;
+  importSessions(ids: string[], target: AppVisibilityClientKind): Promise<BatchSessionResponse>;
   getAgentTurns(
     sessionId: string,
     agentId: string,
@@ -1498,7 +1576,7 @@ export interface KimiWebApi {
     errorMessage?: string;
   } | null>;
   cancelOAuthLogin(): Promise<{ cancelled: boolean; status: string }>;
-  logout(): Promise<{ loggedOut: boolean }>;
+  logout(options?: { readonly reason?: 'revoked' }): Promise<{ loggedOut: boolean }>;
   getUsage(): Promise<ManagedQuotaResult>;
   getUserInfo(): Promise<ManagedUserInfoResult>;
   listManagedWorkspaces(): Promise<ManagedWorkspacesResult>;

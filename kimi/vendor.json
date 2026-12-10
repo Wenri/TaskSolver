@@ -1,7 +1,7 @@
 {
   "upstream": {
     "repository": "https://github.com/MoonshotAI/kimi-code.git",
-    "tag": "@moonshot-ai/kimi-code@2.9.1",
-    "commit": "7216a4ce554d24dc36c6584ff3a763d11369764c"
+    "tag": "@moonshot-ai/kimi-code@2.10.0",
+    "commit": "1597e9c3553f7e1cebbf534717275237f39da741"
   }
 }

@@ -6,7 +6,7 @@ export { useAuthStore, authStore, type AuthCheckResult, type SwitchManagedWorksp
 export { useApprovalsStore, approvalsStore } from './approvals';
 export { useTasksStore, tasksStore } from './tasks';
 export { useAgentStatesStore, agentStatesStore } from './agentStates';
-export { useFilesStore, filesStore, setFilesHooks, type FilesHooks } from './files';
+export { useFilesStore, filesStore } from './files';
 export { useConfigStore, configStore, setConfigHooks, type ConfigHooks } from './config';
 export { useHostsStore, hostsStore, setHostsHooks, hostDefinition, type HostAccount, type HostDisplayState, type HostProviderCopy, type HostSnapshotDiff, type HostsHooks } from './hosts';
 export { usePermissionsStore, permissionsStore } from './permissions';
@@ -33,3 +33,4 @@ export { useNewSessionEnvironmentStore, newSessionEnvironmentStore, type NewSess
 export { useWorktreesStore, worktreesStore, type WorktreeRemovalItem, type WorktreeRemovalRequest, type WorktreeRemovalState, type WorktreeSessionRemovalFailure } from './worktrees';
 export { usePinnedOrderStore, pinnedOrderStore } from './pinnedOrder';
 export { useUiPreferencesStore, uiPreferencesStore } from './uiPreferences';
+export { useCliSessionImportStore, cliSessionImportStore } from './cliSessionImport';

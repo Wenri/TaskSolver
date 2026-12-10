@@ -209,6 +209,8 @@ export interface SystemMetricsEvent {
   renderer_cpu_seconds?: number;
   gpu_cpu_seconds?: number;
   other_cpu_seconds?: number;
+  descendant_process_count?: number;
+  descendant_rss_bytes?: number;
   renderer_js_heap_used_bytes?: number;
   renderer_js_heap_total_bytes?: number;
   renderer_js_heap_limit_bytes?: number;
@@ -262,6 +264,10 @@ export interface DesktopEventPayloads {
   action_invoked: ActionInvokedEvent;
   update_prompt_shown: UpdatePromptShownEvent;
   update_prompt_action: UpdatePromptActionEvent;
+  cli_session_import_notice_shown: Record<string, never>;
+  cli_session_import_notice_action: RendererEventPayloads['cli_session_import_notice_action'];
+  cli_session_import_dialog_opened: RendererEventPayloads['cli_session_import_dialog_opened'];
+  cli_session_import_completed: RendererEventPayloads['cli_session_import_completed'];
   forced_upgrade_prompt_shown: RendererEventPayloads['forced_upgrade_prompt_shown'];
   forced_upgrade_action: RendererEventPayloads['forced_upgrade_action'];
   forced_upgrade_state_changed: RendererEventPayloads['forced_upgrade_state_changed'];
@@ -291,6 +297,7 @@ export interface DesktopEventPayloads {
   session_created: SessionCreatedEvent;
   worktree_remove_finished: RendererEventPayloads['worktree_remove_finished'];
   worktree_entry_selected: RendererEventPayloads['worktree_entry_selected'];
+  worktree_entry_selector_opened: RendererEventPayloads['worktree_entry_selector_opened'];
   worktree_manage_viewed: RendererEventPayloads['worktree_manage_viewed'];
   worktree_artifact_opened: RendererEventPayloads['worktree_artifact_opened'];
   attachment_added: AttachmentAddedEvent;

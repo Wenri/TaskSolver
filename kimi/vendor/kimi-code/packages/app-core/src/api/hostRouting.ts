@@ -48,6 +48,8 @@ const ROUTES = {
   sessionWorktreeAction: 'session',
   archiveSessions: 'custom',
   restoreSessions: 'custom',
+  listImportableSessions: 'local',
+  importSessions: 'local',
   getAgentTurns: 'session',
   exportSession: 'session',
   submitPrompt: 'session',
@@ -515,7 +517,7 @@ export class HostRouter implements HostRoutingControls {
         if (!connected) stale = true;
         else if (stale) {
           stale = false;
-          handlers.onConnectionChange(true);
+          handlers.onConnectionChange(true, hostId);
         }
       },
     };
@@ -541,9 +543,9 @@ export class HostRouter implements HostRoutingControls {
         if (event.type === 'hostsChanged') this.applyHostRecords(event.hosts);
         else handlers.onEvent(event, meta);
       },
-      onConnectionChange: (connected) => {
+      onConnectionChange: (connected, hostId) => {
         if (connected) void this.refreshHosts().catch(() => undefined);
-        handlers.onConnectionChange(connected);
+        handlers.onConnectionChange(connected, hostId);
       },
     });
     return {

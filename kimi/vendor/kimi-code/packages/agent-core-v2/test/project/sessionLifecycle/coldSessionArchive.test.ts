@@ -50,7 +50,7 @@ function accessor(
 
 const summary: SessionSummary = {
   id: 's1',
-  workspaceId: 'wd',
+  projectId: 'wd',
   cwd: '/workspace',
   createdAt: 1,
   updatedAt: 1,
@@ -152,13 +152,45 @@ describe('setSessionArchivedBatch', () => {
     expect(outcomes).toEqual([{ id: 's1', ok: true }]);
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({
-      workspaceId: 'wd',
+      projectId: 'wd',
       title: 'fresh',
       lastPrompt: 'fresh-p',
       updatedAt: 9,
       archived: true,
     });
     expect(typeof recorded[0]?.archivedAt).toBe('number');
+  });
+
+  it('preserves clientKind and visibility when archiving a cold session', async () => {
+    const recorded: SessionSummary[] = [];
+    const written: SessionMeta[] = [];
+    const outcomes = await setSessionArchivedBatch(
+      coldPathAccessor({
+        storeGet: async () => ({
+          id: 's1',
+          createdAt: 1,
+          updatedAt: 9,
+          archived: false,
+          clientKind: 'cli',
+          visibility: ['cli', 'vscode', 'acp'],
+        }),
+        onMirrorRecord: (r) => recorded.push(r),
+        onStoreSet: (_scope, _key, value) => written.push(value as SessionMeta),
+      }),
+      ['s1'],
+      true,
+    );
+    expect(outcomes).toEqual([{ id: 's1', ok: true }]);
+    expect(recorded[0]).toMatchObject({
+      archived: true,
+      clientKind: 'cli',
+      visibility: ['cli', 'vscode', 'acp'],
+    });
+    expect(written[0]).toMatchObject({
+      archived: true,
+      clientKind: 'cli',
+      visibility: ['cli', 'vscode', 'acp'],
+    });
   });
 
   it('indexes the directory the session works in, not the repository it was created from', async () => {
@@ -265,7 +297,7 @@ function sessionManagerResuming(sessionId: string): SessionManager {
     dispose: () => {},
   } as unknown as SessionLifecycleService;
   const workspace = {
-    id: summary.workspaceId,
+    id: summary.projectId,
     program: { sessionControllerGeneration: 'generation-1', createSessionController: () => controller },
   } as unknown as ProjectInstance;
   const environments = new EnvironmentRegistry() as unknown as IEnvironmentService;
