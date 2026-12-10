@@ -60,10 +60,10 @@ consumer, fed it each chunk and finished it, is gone, its work split between
 `startModelStream` (the one caller of `newModelStreamConsumer`), `applyModelChunk` and
 `completeModelAttempt` (which reaches `finishModelOutput`, `fh_finalize`). `fh_process`
 follows the consumer's creation to `startModelStream`, so it still fires once per model
-stream, before `core_planstep`; `RAX` is the `*Machine`. Its frame is exactly 0x80 bytes,
-which Go's assembler allocates as `ADDQ $-0x80, SP` (an imm8; `SUBQ $0x80` would need an
-imm32); the frame decoder accepts exactly Go's encoding for each size, and the stub replays
-it byte for byte.
+stream, before `core_planstep`; `RAX` is the `*Machine`. Its frame was exactly 0x80 bytes
+through 1.5.27, which Go's assembler allocates as `ADDQ $-0x80, SP` (an imm8; `SUBQ $0x80`
+would need an imm32), and is 0x88 bytes (`SUBQ $0x88, SP`, an imm32) since 1.5.28; the frame
+decoder accepts exactly Go's encoding for each size, and the stub replays it byte for byte.
 
 ## The cgocall-trampoline path
 
