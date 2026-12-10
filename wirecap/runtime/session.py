@@ -38,6 +38,7 @@ class TurnProcess(Protocol):
     def service_pty(self, timeout: float, readers: Sequence[Connection | int]) -> bool: ...
     def write(self, data: bytes) -> None: ...
     def submit(self, prompt: str) -> None: ...
+    def ready_to_submit(self) -> bool: ...
     def reap(self) -> object: ...
 
 
@@ -81,12 +82,16 @@ def ask_turn(proc: TurnProcess, q: ResultChannel, prompt: str | None = None, *,
     answer and PTY quiet for ``pty_idle``), ``deadline`` or ``exit``. The
     ``pending`` predicate and ``pty_quiet`` delay answer settling while tools
     are active. Side ``event_kinds`` are retained without resetting timers.
-    ``ready`` lets the TUI settle before typing; ``prompt=None`` submits its
-    argv prefill with a bare CR.
+    ``ready`` lets the TUI settle before typing: input waits, for at most 30 s,
+    until ``proc.ready_to_submit()`` (its terminal is set up for the input) and
+    then until the PTY has been quiet for ``ready``, so neither a quiet startup
+    before the terminal is set up nor the painting right after counts as ready.
+    ``prompt=None`` submits its argv prefill with a bare CR.
     """
     reader = q._reader
     rstart = time.time()
-    while time.time() - rstart < 30 and time.time() - proc.last_output < ready:
+    while time.time() - rstart < 30 and (not proc.ready_to_submit()
+                                         or time.time() - proc.last_output < ready):
         proc.service_pty(0.2, [reader])
     if prompt is None:
         proc.write(b"\r")                # submit the prefilled initial prompt

@@ -70,6 +70,8 @@ class FakeProc:
         self.exit_status: int | None = None
         self.reaped = False
         self.submitted: list[str] = []
+        self.submitted_at: list[float] = []
+        self.ready_at = 0.0          # when the terminal is set up for input (ready_to_submit)
         self._t0: float | None = None
 
     # -- surface ---------------------------------------------------------------
@@ -97,8 +99,12 @@ class FakeProc:
 
     def submit(self, prompt: str) -> None:
         self.submitted.append(prompt)
+        self.submitted_at.append(time.time())
         self.last_output = time.time()
         self._arm()
+
+    def ready_to_submit(self) -> bool:
+        return time.time() >= self.ready_at
 
     def reap(self) -> bool:
         self.reaped = True
@@ -142,6 +148,34 @@ def test_reasons() -> None:
     check(reason == "exit" and got == [] and proc.reaped, "DONE sentinel -> 'exit'")
     got, reason, proc = _turn([(0.02, "obj", (EXC, "tb"))])
     check(reason == "exit" and got == [] and proc.reaped, "EXC sentinel -> 'exit'")
+
+
+class StartingProc(FakeProc):
+    """A TUI whose terminal is set up for input at ``ready_at``, painting as it starts."""
+
+    started = False
+
+    def ready_to_submit(self) -> bool:
+        if not self.started and time.time() >= self.ready_at:
+            self.started = True
+            self.last_output = time.time()
+        return self.started
+
+
+def test_ready_to_submit() -> None:
+    print("[offline] ask_turn: input waits for ready_to_submit(), then for the quiet after it")
+    for ready, name in ((0.0, "a long-quiet PTY is not ready before ready_to_submit()"),
+                        (0.2, "the painting as the terminal starts restarts the ready quiet")):
+        q = new_channel()
+        proc = StartingProc(q, [(0.02, "obj", {"kind": "t"})])
+        proc.last_output = time.time() - 10    # quiet for long: the quiet test alone would pass
+        proc.ready_at = time.time() + 0.3
+        got, reason = ask_turn(proc, q, "go", kinds=("t",), idle=0.15, pty_idle=0.3,
+                               timeout=3.0, ready=ready)
+        close_channel(q)
+        proc._w.close()
+        check(reason == "turn" and len(got) == 1 and proc.submitted == ["go"]
+              and proc.submitted_at[0] >= proc.ready_at + ready, name)
 
 
 def test_kind_filter() -> None:
@@ -449,6 +483,7 @@ def test_prefill_first_off() -> None:
 
 def main() -> None:
     test_reasons()
+    test_ready_to_submit()
     test_kind_filter()
     test_pty_quiet()
     test_pending()

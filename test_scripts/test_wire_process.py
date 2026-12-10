@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wirecap.runtime.process import WireProcess
 from wirecap.runtime import process as wire_process
-from wirecap.runtime.pty import WirePtyPopen
+from wirecap.runtime.pty import WirePtyPopen, WirePtyProcess
 from wirecap.runtime.session import close_channel, new_channel
 
 
@@ -35,6 +35,68 @@ class StubProcess(WireProcess[StubPopen]):
     @staticmethod
     def _Popen(process_obj: BaseProcess) -> StubPopen:
         return StubPopen(process_obj)
+
+
+# A TUI whose startup stays quiet in cooked mode, then reads its terminal raw and turns bracketed
+# paste on, the DECSET split across two writes; it reports what it read once a paste and its CR end.
+_PASTE_CHILD = r'''
+import os, time, tty
+time.sleep(1.0)
+tty.setraw(0)
+os.write(1, b"\x1b[?10")
+time.sleep(0.05)
+os.write(1, b"49;2004h")
+data = b""
+while not data.endswith(b"\x1b[201~\r"):
+    chunk = os.read(0, 4096)
+    if not chunk:
+        break
+    data += chunk
+os.write(1, b"GOT " + data.hex().encode() + b"\r\n")
+'''
+
+
+class PasteStubPopen(WirePtyPopen[BaseProcess]):
+    def _resolve_launch(self, process_obj: BaseProcess) -> tuple[list[str], dict[str, str], str]:
+        return [sys.executable, "-c", _PASTE_CHILD], dict(os.environ), os.getcwd()
+
+
+class PasteStubProcess(WirePtyProcess[PasteStubPopen]):
+    _PASTE_SUBMIT = True
+
+    @staticmethod
+    def _Popen(process_obj: BaseProcess) -> PasteStubPopen:
+        return PasteStubPopen(process_obj)
+
+
+class PasteSubmitTests(unittest.TestCase):
+    def test_a_paste_is_ready_once_the_tui_turns_bracketed_paste_on(self) -> None:
+        # During the quiet cooked-mode startup a paste would be echoed as ^[[200~ and dropped by
+        # tty.setraw's flush, so the child would never report it: ready_to_submit() holds it back.
+        process = PasteStubProcess(target=target)
+        process.start()
+        try:
+            popen = process._wire_popen()
+            self.assertFalse(process.ready_to_submit())
+            deadline = time.monotonic() + 10
+            while not process.ready_to_submit() and time.monotonic() < deadline:
+                _ = process.service_pty(0.1, ())
+            self.assertTrue(popen._bracketed_paste)
+            process.submit("hello")
+            while b"GOT " not in popen.raw and time.monotonic() < deadline:
+                _ = process.service_pty(0.1, ())
+            self.assertIn(b"GOT " + b"\x1b[200~hello\x1b[201~\r".hex().encode(), popen.raw)
+            self.assertNotIn("^[[200~", process.transcript)
+        finally:
+            process.close(grace=0.1)
+
+    def test_bracketed_paste_mode_follows_split_and_combined_sequences(self) -> None:
+        popen = PasteStubPopen.__new__(PasteStubPopen)
+        for chunk, mode in ((b"\x1b[?10", False), (b"49;2004h", True), (b"text\x1b[?25l", True),
+                            (b"\x1b[?2004l", False), (b"\x1b[?12004h", False),
+                            (b"\x1b[?2004h\x1b[?25h", True)):
+            popen._track_modes(chunk)
+            self.assertEqual(popen._bracketed_paste, mode, chunk)
 
 
 class LifecycleTests(unittest.TestCase):

@@ -536,7 +536,11 @@ process class sets `_PASTE_SUBMIT`: then the turn goes in as one bracketed paste
 it. Codex's and Kimi's TUIs need that (their paste-burst fallbacks take a CR typed in the same
 burst as its text for a pasted newline, so a typed-out turn never submits); agy's TUI submits
 typed turns, one line or several (checked live with agy 1.5.18). Opt a provider in only after its
-real TUI is shown to need it and to take the paste. Build session processes with
+real TUI is shown to need it and to take the paste. `ask_turn` submits once `ready_to_submit()`
+holds (a paste needs the TUI to have turned bracketed paste on, `ESC[?2004h`, which the PTY
+side follows) and the PTY has then been quiet for `ready`: quiet alone is no readiness signal,
+since Kimi Code 2.10.0's startup can stay quiet past it before its terminal reads raw, and a
+paste then meets the cooked line discipline. Build session processes with
 `max_wait=None` (asserted in `_start`), or a deadline kills the bridge mid-session.
 `pycodex.SDKSession` and `pyclaude.Session`
 have their own SDK lifecycles and never use `WireSession`. Failed `WireSession` startup unwinds

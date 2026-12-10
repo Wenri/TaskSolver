@@ -131,6 +131,9 @@ class ScriptedProcess:
     def submit(self, prompt: str) -> None:
         pass
 
+    def ready_to_submit(self) -> bool:
+        return True
+
     def write(self, data: bytes) -> None:
         raise AssertionError("scripted turns always submit a prompt")
 

@@ -245,8 +245,10 @@ def test_session_stub(td: str) -> None:
     print("[offline] Session over a stub shell: typed turn 1, paste framing, sweep")
     ws = os.path.join(td, "ws-sess")
     os.makedirs(ws)
-    # an interactive-ish stub: echoes argv once, then repeats stdin lines
+    # an interactive-ish stub: turns bracketed paste on as Kimi's TUI does (Session pastes once
+    # it is on), echoes argv once, then repeats stdin lines
     stub = _stub(td, "shell-stub",
+                 "printf '\\033[?2004h'\n"
                  'printf "ARGS:%s\\n" "$*"\n'
                  "while IFS= read -r line; do printf 'GOT:%s\\n' \"$line\"; done")
     home = os.path.join(td, "home")

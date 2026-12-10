@@ -25,6 +25,7 @@ class WirePtyHandle(WirePopenHandle, Protocol):
     fd: int
     _last_output: float
     _pty_dead: bool
+    _bracketed_paste: bool
     @property
     def _workspace(self) -> str | None: ...
     @property
@@ -72,6 +73,12 @@ _ANSI = re.compile(
 )
 
 
+#: DECSET/DECRST private modes (``ESC[?…h`` / ``ESC[?…l``, parameters ``;``-joined); mode 2004
+#: is bracketed paste, which a TUI turns on once it reads its terminal in raw mode.
+_PRIVATE_MODES = re.compile(rb"\x1b\[\?([0-9;]*)([hl])")
+_MODE_TAIL = 32     # bytes of the previous read kept so a sequence split across reads still matches
+
+
 def strip_ansi(b: str | bytes | bytearray) -> str:
     """Decode (if bytes) and strip ANSI/control sequences → plain transcript text."""
     if isinstance(b, (bytes, bytearray)):
@@ -109,6 +116,10 @@ class WirePtyPopen[ProcessT: BaseProcess = BaseProcess](WirePopen[ProcessT]):
     #: this False — the slave on stdin is what ``write``/``send_line`` type into.
     _stdin_devnull = False
     _stdin_fd: int | None = None                     # caller-supplied child stdin (see _spawn_pty)
+    #: Whether the child last turned bracketed paste on (``ESC[?2004h``) rather than off: a paste
+    #: written before that reaches the tty's cooked line discipline, which echoes its escapes.
+    _bracketed_paste = False
+    _mode_tail = b""
 
     _workspace: str | None = None
 
@@ -213,10 +224,21 @@ class WirePtyPopen[ProcessT: BaseProcess = BaseProcess](WirePopen[ProcessT]):
             return b""
         if chunk:
             self.raw += chunk
+            self._track_modes(chunk)
             self._answer()
             if self._echo:
                 os.write(1, chunk)
         return chunk
+
+    def _track_modes(self, chunk: bytes) -> None:
+        """Follow the child's bracketed-paste mode (DECSET/DECRST 2004) through its output. The
+        window repeats the previous read's tail, so a sequence split across reads matches once
+        complete; a sequence already seen there is applied again, in order, before the new ones."""
+        window = self._mode_tail + chunk
+        for match in _PRIVATE_MODES.finditer(window):
+            if b"2004" in match.group(1).split(b";"):
+                self._bracketed_paste = match.group(2) == b"h"
+        self._mode_tail = window[-_MODE_TAIL:]
 
     @property
     def transcript(self) -> str:
@@ -300,14 +322,25 @@ class WirePtyProcess[PopenT: WirePtyHandle = WirePtyHandle](WireProcess[PopenT])
     #: in once its real TUI is shown to take it; the default stays typed.
     _PASTE_SUBMIT = False
 
+    def ready_to_submit(self) -> bool:
+        """Whether the TUI's terminal is set up for :meth:`submit`'s input (``ask_turn`` then also
+        waits for its ``ready`` quiet). Typed input: always. A paste: once the TUI has turned
+        bracketed paste on (``ESC[?2004h``, which it writes as it starts reading its terminal raw),
+        or the CLI is gone, which the turn then reports. Quiet output alone is no such signal:
+        Kimi Code 2.10.0's startup can stay quiet past ``ready`` before its terminal starts, and a
+        paste written then meets the cooked line discipline, which echoes it as ``^[[200~`` and
+        hands the TUI the escapes as text, or loses it to the flush of the switch to raw mode."""
+        popen = self._wire_popen()
+        return not self._PASTE_SUBMIT or popen._bracketed_paste or popen._pty_dead
+
     def submit(self, prompt: str) -> None:
         """Enter + submit a prompt into the CLI's interactive TUI.
 
-        The one primitive `wirecap.runtime.session.ask_turn` submits through: it enters the
-        prompt (typed out with its CR, or pasted and then the CR under ``_PASTE_SUBMIT``) AND
-        resets ``last_output``, so the idle clock starts at the submit and the reset can never
-        be forgotten by a caller. :meth:`send_line` stays the typed primitive for anything
-        that is not a prompt."""
+        The one primitive `wirecap.runtime.session.ask_turn` submits through, once
+        :meth:`ready_to_submit`: it enters the prompt (typed out with its CR, or pasted and then
+        the CR under ``_PASTE_SUBMIT``) AND resets ``last_output``, so the idle clock starts at
+        the submit and the reset can never be forgotten by a caller. :meth:`send_line` stays the
+        typed primitive for anything that is not a prompt."""
         popen = self._wire_popen()
         if self._PASTE_SUBMIT:
             popen.write(b"\x1b[200~" + prompt.encode() + b"\x1b[201~")
