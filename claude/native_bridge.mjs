@@ -152,7 +152,7 @@ async function receive(client, frame) {
 
 function connect(client) {
   state.clients.add(client);
-  let buffer = '', queued = 0, queuedBytes = 0, failed = false;
+  let buffer = '', queued = 0, pendingBytes = 0, failed = false;
   let queue = Promise.resolve();
   function reject(error) {
     if (failed) return;
@@ -164,29 +164,31 @@ function connect(client) {
   client.setEncoding('utf8');
   client.on('data', chunk => {
     if (failed) return;
-    buffer += chunk;
-    if (queuedBytes + Buffer.byteLength(buffer) > MAX_BYTES) {
+    // Count the partial line and queued frames together. Scan only new input.
+    pendingBytes += Buffer.byteLength(chunk);
+    if (pendingBytes > MAX_BYTES) {
       reject('Local bridge input buffer limit exceeded');
       return;
     }
-    let end;
-    while ((end = buffer.indexOf('\n')) >= 0) {
+    let start = 0, end;
+    while ((end = chunk.indexOf('\n', start)) >= 0) {
       if (++queued > 128) {
         reject('Too many queued local bridge frames');
         return;
       }
-      const line = buffer.slice(0, end);
+      const line = buffer + chunk.slice(start, end);
       const size = Buffer.byteLength(line) + 1;
-      queuedBytes += size;
-      buffer = buffer.slice(end + 1);
+      buffer = '';
+      start = end + 1;
       queue = queue.then(async () => {
         try {
           if (!failed && !client.destroyed && !client.writableEnded) await receive(client, JSON.parse(line));
         } catch (error) {
           reject(error instanceof Error ? error.message : String(error));
-        } finally { queued--; queuedBytes -= size; }
+        } finally { queued--; pendingBytes -= size; }
       });
     }
+    buffer += chunk.slice(start);
   });
   client.on('error', () => {});
   client.on('close', () => {
