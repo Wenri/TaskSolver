@@ -8,7 +8,7 @@ import {
   FileTokenStorage,
   resolveKimiCodeOAuthRef,
   resolveKimiTokenStorageName,
-} from '@moonshot-ai/kimi-code-oauth';
+} from '@moonshot-ai/kimi-code-account';
 import { createGitRepository, createGitWorktree, fakeMcpServer, normalize, removeDirectory, slashPathOf, type GitWorktreeLayout } from '@moonshot-ai/testkit/fixtures';
 import { createFakeModel, say } from '@moonshot-ai/testkit/model';
 import { createKimiServices, createModelCatalog, startModelCatalog } from '@moonshot-ai/testkit/services';
@@ -1325,7 +1325,7 @@ describe('SDKRpcClientV2 (agent-core-v2 wiring)', () => {
       const submitSpy = vi.spyOn(main.accessor.get(IAgentLoopService), 'submit');
       const steerSpy = vi.spyOn(main.accessor.get(IAgentLoopService), 'notifyClient');
       const skillsSpy = vi.spyOn(main.accessor.get(IAgentSkillService), 'promptWithSkills');
-      const beginSpy = vi.spyOn(main.accessor.get(IAgentFullCompactionService), 'begin');
+      const submitManualSpy = vi.spyOn(main.accessor.get(IAgentFullCompactionService), 'submitManual');
       const undoSpy = vi.spyOn(main.accessor.get(IAgentConversationUndoService), 'undo');
       const activateSpy = vi.spyOn(main.accessor.get(IAgentPluginCommandService), 'activate');
 
@@ -1373,7 +1373,7 @@ describe('SDKRpcClientV2 (agent-core-v2 wiring)', () => {
         {
           name: 'compact',
           rejectWith: (error) =>
-            beginSpy.mockImplementationOnce(() => {
+            submitManualSpy.mockImplementationOnce(() => {
               throw error;
             }),
           call: () => client.compact({ sessionId: 'ses_lock' }),
@@ -1444,15 +1444,15 @@ describe('SDKRpcClientV2 (agent-core-v2 wiring)', () => {
       expect(handler.mock.calls[0]?.[0]).toMatchObject({ id: 'ses_stale' });
       expect(getLiveSessionById(client.engineAccessor, 'ses_stale')).not.toBe(before);
 
-      const begin = vi
-        .spyOn((await mainOf()).accessor.get(IAgentFullCompactionService), 'begin')
+      const submitManual = vi
+        .spyOn((await mainOf()).accessor.get(IAgentFullCompactionService), 'submitManual')
         .mockImplementationOnce(() => {
           throw stale();
         });
       await expect(client.compact({ sessionId: 'ses_stale' })).rejects.toMatchObject({
         code: 'compaction.unable',
       });
-      expect(begin).toHaveBeenCalledTimes(1);
+      expect(submitManual).toHaveBeenCalledTimes(1);
       expect(handler).toHaveBeenCalledTimes(2);
     } finally {
       await client.close();
@@ -2544,6 +2544,43 @@ key = "${titleOAuthRef.key}"
     }
   });
 
+  it('streams suggestFiles previews and finals across additionalDirs and honors abort', async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'kimi-sdk-v2-suggest-stream-'));
+    const extraDir = await mkdtemp(join(tmpdir(), 'kimi-sdk-v2-suggest-extra-'));
+    tempDirs.push(workDir, extraDir);
+    await mkdir(join(workDir, 'src'), { recursive: true });
+    await mkdir(join(extraDir, 'lib'), { recursive: true });
+    await writeFile(join(workDir, 'src', 'app.ts'), 'app');
+    await writeFile(join(extraDir, 'lib', 'app-extra.ts'), 'extra');
+    const harness = createKimiHarness({ identity: TEST_IDENTITY });
+    try {
+      const phases: string[] = [];
+      let finalPaths: string[] = [];
+      for await (const event of harness.suggestFilesStream(workDir, {
+        query: 'app',
+        limit: 20,
+        followGitignore: false,
+        additionalDirs: [join('..', basename(extraDir))],
+      })) {
+        phases.push(event.phase);
+        if (event.phase === 'final') finalPaths = event.items.map((item) => item.path);
+      }
+      expect(phases.at(-1)).toBe('final');
+      expect(finalPaths).toContain('src/app.ts');
+      expect(finalPaths.some((path) => path.endsWith('/lib/app-extra.ts'))).toBe(true);
+
+      const controller = new AbortController();
+      controller.abort();
+      const aborted: string[] = [];
+      for await (const event of harness.suggestFilesStream(workDir, { query: 'app', signal: controller.signal })) {
+        aborted.push(event.phase);
+      }
+      expect(aborted).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('serves suggestFiles from a live remote session working directory', async () => {
     const workDir = await mkdtemp(join(tmpdir(), 'kimi-sdk-v2-work-'));
     const remoteDir = await mkdtemp(join(tmpdir(), 'kimi-sdk-v2-remote-'));
@@ -2903,6 +2940,21 @@ key = "${titleOAuthRef.key}"
         defaultModel: 'provider/fast',
         models: { 'provider/fast': 'fast and cheap' },
       });
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('exposes the engine [image] limits on the harness for client-side compression', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'kimi-sdk-image-limits-'));
+    tempDirs.push(homeDir);
+    await writeFile(join(homeDir, 'config.toml'), '[image]\nmax_edge_px = 1200\nread_byte_budget = 65536\n', 'utf-8');
+    const harness = createKimiHarness({ homeDir, identity: TEST_IDENTITY });
+    try {
+      await harness.getConfig();
+
+      expect(harness.imageLimits?.maxEdgePx()).toBe(1200);
+      expect(harness.imageLimits?.readByteBudget()).toBe(65536);
     } finally {
       await harness.close();
     }

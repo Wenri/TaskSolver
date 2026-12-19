@@ -60,6 +60,10 @@ import { EventBusService } from '#/app/event/eventBusService';
 import { IBashParserService } from '#/app/bashParser/bashParser';
 import { BashParserService } from '#/app/bashParser/bashParserService';
 import { IConfigService } from '#/app/config/config';
+import { ISessionPermissionModeCoordinator } from '#/session/permissionMode/sessionPermissionModeCoordinator';
+import { SessionPermissionModeCoordinator } from '#/session/permissionMode/sessionPermissionModeCoordinatorService';
+import { stubConfigService } from '../../app/config/stubs';
+import { Event } from '#/_base/event';
 import { IFeatureManager } from '#/app/feature/featureManager';
 import { IFlagService } from '#/app/flag/flag';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
@@ -120,7 +124,13 @@ function stubMainAgentScope(ix: TestInstantiationService): void {
   ix.stub(IAgentScopeContext, agentScope);
   mainAgentContext = agentScope.agentContext;
   const bus = ix.get(IEventBus) as ISessionEventBus;
-  if (typeof bus.activateAgent === 'function') bus.activateAgent(agentScope.agentContext);
+  if (typeof bus.activateAgent === 'function') {
+    bus.activateAgent(agentScope.agentContext);
+    ix.set(ISessionEventBus, bus);
+  }
+  ix.set(ISessionPermissionModeCoordinator, new SyncDescriptor(SessionPermissionModeCoordinator));
+  ix.set(IBashParserService, new SyncDescriptor(BashParserService));
+  ix.set(IConfigService, { ...stubConfigService(), onDidChangeConfiguration: Event.None });
 }
 
 function registerTowerToolServices(target: TestInstantiationService): void {
@@ -2717,6 +2727,16 @@ describe('AgentTowerService', () => {
       expect(formatDenyMessage).not.toHaveBeenCalled();
     });
 
+    it.runIf(process.platform === 'win32')('allows a worker Write inside its own worktree spelled in another case on Windows', async () => {
+      ix.get(IAgentTowerService);
+
+      const decision = await fire(writeHookContext('Write', [`${worktree.toUpperCase()}/src/gemm.cpp`]));
+
+      expect(decision).toBeUndefined();
+      expect(permissionGateRan).toBe(true);
+      expect(formatDenyMessage).not.toHaveBeenCalled();
+    });
+
     it('denies a worker Write outside its worktree', async () => {
       ix.get(IAgentTowerService);
 
@@ -3596,7 +3616,8 @@ describe('AgentTowerService', () => {
             info: deathTask('w-stopped', 'killed', userCancellationReason().message),
           }));
           await vi.waitFor(() => expect(recorded).toContain('agent-w-stopped'));
-          await flushWake();
+          for (let round = 0; round < 10; round++) await Promise.resolve();
+          expect(loop.queue.hasPendingRequests()).toBe(false);
           expect(drainWakeMessages()).toHaveLength(0);
 
           publishAsMain(ix, new TaskTerminatedNotice({

@@ -1,11 +1,11 @@
 {
   "codexCargo": {
-    "drv": "/nix/store/bl40hs413aczkzvfza2f00maj2ppczh3-cargo-deps-vendor.drv",
-    "hash": "sha256-R/a7WYkkUhIEySDTFC9kMCywGF/uSFNR6qJtgvat0ow="
+    "drv": "/nix/store/zspmzrrjphdz2lfq36skyd3q35zlxa4s-cargo-deps-vendor.drv",
+    "hash": "sha256-yCVv+l5tq7elJhEkcvNFGzc2ibh8b3WJZCArAAorVJk="
   },
   "kimiPnpm": {
-    "drv": "/nix/store/cma9gzz3wlysq9g01m16irsbgcbh4j8d-tasksolver-kimi-code-pnpm-deps.drv",
-    "hash": "sha256-X15xH5aemknBvTZOTpYMm+Sh8G55J4eSl86CRPNvWxM="
+    "drv": "/nix/store/vfv203w2zys0569y7r2vi96yrlpa8y54-tasksolver-kimi-code-pnpm-deps.drv",
+    "hash": "sha256-TdfCNFzVw1ZnBJXd9BOdV2XEbWjrcNAbV1fyB0xLJIM="
   },
   "rustyV8": {
     "version": "152.2.0",

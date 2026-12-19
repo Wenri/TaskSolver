@@ -594,6 +594,7 @@ export interface ImageCompressEvent {
   final_width: number;
   final_height: number;
   exif_transposed: boolean;
+  jpeg_quality?: number;
   duration_ms: number;
 }
 
@@ -625,6 +626,14 @@ export interface VideoUploadEvent {
   outcome: 'success' | 'error';
   duration_ms: number;
   error_type?: string;
+}
+
+export interface FileUploadedEvent {
+  file_id: string;
+  file_name_hash: string;
+  media_kind: 'image' | 'video';
+  mime_type: string;
+  size_bytes: number;
 }
 
 export interface SessionStartedEvent {
@@ -732,7 +741,7 @@ export interface WebFetchFallbackEvent {
 
 export interface MediaResolveFallbackEvent {
   kind: 'image' | 'video';
-  reason: 'unsupported' | 'read_failed' | 'upload_failed' | 'invalid';
+  reason: 'unsupported' | 'read_failed' | 'upload_failed' | 'invalid' | 'over_budget';
   model?: string;
 }
 
@@ -1618,6 +1627,7 @@ export const telemetryEventDefinitions = {
       final_width: 'Output width in pixels',
       final_height: 'Output height in pixels',
       exif_transposed: 'Whether EXIF orientation was applied',
+      jpeg_quality: 'JPEG quality of the sent image; absent unless the output was re-encoded as JPEG',
       duration_ms: 'Compression wall-clock time in milliseconds',
     },
   }),
@@ -1648,6 +1658,17 @@ export const telemetryEventDefinitions = {
       outcome: 'Upload outcome',
       duration_ms: 'Upload wall-clock time in milliseconds',
       error_type: 'Error class name when the upload failed',
+    },
+  }),
+  file_uploaded: defineAgentTelemetryEvent<FileUploadedEvent>({
+    owner: 'kimi-code',
+    comment: 'An image or video is uploaded to the provider file API for the model.',
+    properties: {
+      file_id: 'Provider file id returned by the upload',
+      file_name_hash: 'SHA-256 hex digest of the upload basename',
+      media_kind: 'Uploaded media kind',
+      mime_type: 'Uploaded file MIME type',
+      size_bytes: 'Uploaded file size in bytes',
     },
   }),
   session_started: defineTelemetryEvent<SessionStartedEvent>({

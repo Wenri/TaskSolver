@@ -1,7 +1,7 @@
 {
   "upstream": {
     "repository": "https://github.com/openai/codex.git",
-    "tag": "rust-v0.177.4",
-    "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e"
+    "tag": "rust-v0.179.0",
+    "commit": "def35dcf1e9d26e96d542cbe87d9db15d088cb6b"
   }
 }

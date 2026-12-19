@@ -1,4 +1,5 @@
-import type { ChatTurn, TaskNotification, TurnBlock } from '@moonshot-ai/app-core/client/types';
+import type { TurnFileHistoryChange } from '@moonshot-ai/app-core/api';
+import type { ChatTurn, ContextCue, TaskNotification, ToolCall, TurnBlock, TurnFileChange } from '@moonshot-ai/app-core/client/types';
 import type { ConversationRequestDebug } from '@moonshot-ai/app-core/conversation';
 import { isNotifyUserTool, normalizeToolName } from '@moonshot-ai/app-core/lib';
 import { stripAttachmentLinks } from '@moonshot-ai/app-composer/model';
@@ -91,23 +92,61 @@ export function turnHasOutput(turn: ChatTurn): boolean {
       (b.kind === 'thinking' && b.thinking.trim().length > 0) ||
       (b.kind === 'text' && b.text.trim().length > 0) ||
       b.kind === 'tool' ||
-      b.kind === 'notification',
+      b.kind === 'notification' ||
+      b.kind === 'context',
   );
 }
 
+export function continuationChains(groups: Iterable<ChatTurn[]>): ChatTurn[][][] {
+  const chains: ChatTurn[][][] = [];
+  for (const group of groups) {
+    const previous = chains.at(-1);
+    if (previous?.at(-1)?.at(-1)?.daemonTurnContinuation === 'turn') previous.push(group);
+    else chains.push([group]);
+  }
+  return chains;
+}
+
 export function latestSettledDaemonTurnIds(
-  groups: readonly (readonly ChatTurn[])[],
+  chains: readonly (readonly ChatTurn[][])[],
   isSettled: (group: readonly ChatTurn[]) => boolean,
   limit: number,
 ): number[] {
   const ids: number[] = [];
-  for (let i = groups.length - 1; i >= 0 && ids.length < limit; i -= 1) {
-    const group = groups[i]!;
-    const turnId = group[0]?.daemonTurnId;
-    if (turnId === undefined || !isSettled(group)) continue;
-    ids.push(turnId);
+  let settledChains = 0;
+  for (let i = chains.length - 1; i >= 0 && settledChains < limit; i -= 1) {
+    const chain = chains[i]!;
+    const tail = chain.at(-1);
+    if (tail === undefined || tail.at(-1)?.daemonTurnContinuation === 'turn' || !isSettled(tail)) continue;
+    const chainIds = chain.flatMap((group) => {
+      const turnId = group[0]?.daemonTurnId;
+      return turnId === undefined ? [] : [turnId];
+    });
+    if (chainIds.length === 0) continue;
+    settledChains += 1;
+    ids.push(...chainIds.toReversed());
   }
   return ids;
+}
+
+export function mergeChainFileChanges(
+  segments: readonly { turnId: number; changes: readonly TurnFileHistoryChange[] }[],
+): TurnFileChange[] {
+  const merged = new Map<string, TurnFileChange>();
+  for (const { turnId, changes } of segments) {
+    for (const change of changes) {
+      merged.set(normalizePathKey(change.path), {
+        path: change.path,
+        added: change.additions,
+        removed: change.deletions,
+        binary: change.binary,
+        oversize: change.oversize,
+        status: change.status,
+        daemonTurnId: turnId,
+      });
+    }
+  }
+  return [...merged.values()];
 }
 
 export type ToolStackItem = {
@@ -127,7 +166,12 @@ export type AssistantRenderBlock =
   | ({ kind: 'text'; text: string; final?: boolean; sourceIndex: number } & RequestDebugs)
   | ({ kind: 'tool'; tool: ToolStackItem['tool']; sourceIndex: number } & RequestDebugs)
   | { kind: 'activity-run'; items: ActivityItem[] }
-  | { kind: 'notification'; items: TaskNotification[]; sourceIndex: number };
+  | { kind: 'notification'; items: TaskNotification[]; sourceIndex: number }
+  | { kind: 'context'; cue: ContextCue; sourceIndex: number };
+
+export function toolNoteCue(tool: ToolCall): ContextCue | undefined {
+  return tool.note === undefined ? undefined : { id: `${tool.id}:note`, kind: 'note', name: tool.name, text: tool.note };
+}
 
 export function rendersProgressRow(block: Extract<TurnBlock, { kind: 'tool' }>, notifyUserEnabled = true): boolean {
   return notifyUserEnabled && block.tool.status !== 'error' && isNotifyUserTool(block.tool.name);
@@ -205,6 +249,8 @@ export function assistantRenderBlocks(turn: ChatTurn, options?: { notifyUserEnab
       });
     } else if (block.kind === 'tool') {
       rendered.push({ kind: 'tool', tool: block.tool, sourceIndex, debug: block.debug });
+    } else if (block.kind === 'context') {
+      rendered.push({ kind: 'context', cue: block.cue, sourceIndex });
     }
   });
 
@@ -365,6 +411,7 @@ export function renderBlockKey(block: AssistantRenderBlock, index: number): stri
     return `activity-run-${block.items[0]?.sourceIndex ?? index}`;
   }
   if (block.kind === 'tool') return toolStackKey({ tool: block.tool, sourceIndex: block.sourceIndex });
+  if (block.kind === 'context') return block.cue.id;
   return `${block.kind}-${block.sourceIndex}`;
 }
 
