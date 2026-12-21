@@ -1,13 +1,13 @@
 {
   "sdk": {
     "repository": "https://github.com/anthropics/claude-agent-sdk-python.git",
-    "tag": "v0.2.190",
-    "commit": "ffa7c116e4b18aefad5c3683b2222df2b5094277"
+    "tag": "v0.2.201",
+    "commit": "b0291cb5e81126872b2e810edc8ef8e7f93cc2c0"
   },
   "cli": {
-    "version": "2.1.337",
-    "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude",
-    "sha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
-    "size": 428306920
+    "version": "2.1.354",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-x64/claude",
+    "sha256": "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5",
+    "size": 326361776
   }
 }

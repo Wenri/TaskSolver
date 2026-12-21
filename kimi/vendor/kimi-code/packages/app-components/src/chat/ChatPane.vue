@@ -257,10 +257,14 @@ watch(
   },
 );
 
+function turnStateSettled(state: ChatTurn['daemonTurnState']): boolean {
+  return state === 'completed' || state === 'failed' || state === 'cancelled';
+}
+
 const streamingTurnId = computed<string | null>(() => {
   if (!props.turnActive || props.turns.length === 0) return null;
   const last = props.turns.at(-1)!;
-  return last.role === 'assistant' ? last.id : null;
+  return last.role === 'assistant' && !turnStateSettled(last.daemonTurnState) ? last.id : null;
 });
 
 const assistantTurnGroups = computed(() => {
@@ -283,9 +287,7 @@ const lastAssistantGroup = computed<ChatTurn[] | undefined>(() => {
 
 function groupSettled(group: readonly ChatTurn[]): boolean {
   const state = group[group.length - 1]?.daemonTurnState;
-  if (state !== undefined) {
-    return state === 'completed' || state === 'failed' || state === 'cancelled';
-  }
+  if (state !== undefined) return turnStateSettled(state);
   if (group.some((turn) => turn.id === streamingTurnId.value)) return false;
   if (!props.working) return true;
   return lastAssistantGroup.value !== group;
@@ -2731,9 +2733,16 @@ function streamingTailIndex(turn: ChatTurn): number | null {
 }
 
 .sending-placeholder {
+  box-sizing: border-box;
   align-self: flex-start;
-  padding: var(--space-4) 0 10px;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0;
   user-select: none;
+}
+.sending-placeholder .working-indicator {
+  align-self: center;
 }
 
 .sending-placeholder--retry {
@@ -2888,6 +2897,9 @@ function streamingTailIndex(turn: ChatTurn): number | null {
 }
 .chat > .sending-placeholder + .compact-divider--live {
   margin-top: 4px;
+}
+.compact-divider--live.compact-divider--compacting {
+  min-height: 48px;
 }
 .compact-divider--live :deep(.cd-scheduled .cd-chip) {
   background: var(--color-fill-1);
