@@ -9,6 +9,7 @@ import {
   type AppSession,
   type AppWorkspace,
   type AppWorktreeHeldPrompt,
+  type AppWorktreeSetup,
   type PromptDelivery,
   type SessionWorktreeAction,
   type SessionWorktreeRetryInput,
@@ -26,7 +27,7 @@ import { buildPromptContent, buildPromptMetadata, promptFromSentContent } from '
 import { hasUnresolvedSessionReferences, resolveSessionReferences } from '../lib/sessionReferences';
 import { markDraftPromotion } from './draftPromotion';
 import { newPromptId } from './promptId';
-import { createSendFailureNotifier, PromptFailedError } from './sendFailure';
+import { createSendFailureNotifier } from './sendFailure';
 import { retryWhileOccupied } from './sessionOccupancy';
 import { sideChatDrafts } from './sideChatDrafts';
 import { submitWithNetworkRetry } from './submitRetry';
@@ -47,11 +48,11 @@ import type { UseModelProviderState, PersistSessionProfilePatch } from './useMod
 import type { UseSideChat, SideChatTarget } from './useSideChat';
 import type { ActivityState } from '@moonshot-ai/app-core/client/types';
 import type {
-  ExtendedState,
   PromptAttachment,
   PromptEnvelope,
   PromptEnvelopeContent,
   PromptSkillActivation,
+  SendOutcome,
 } from './types';
 
 const MAIN_AGENT_ID = 'main';
@@ -59,6 +60,10 @@ const MAX_QUEUE_FLUSH_FAILURES = 3;
 const PROMPT_NOT_FOUND_CODE = 40402;
 const WORKSPACE_NOT_FOUND_CODE = 40410;
 const VALIDATION_FAILED_CODE = 40001;
+
+function sameSetup(a: AppWorktreeSetup | undefined, b: AppWorktreeSetup | undefined): boolean {
+  return a?.purpose === b?.purpose && a?.startedAt === b?.startedAt;
+}
 
 export interface PromptPipelineDeps {
   sideChat: UseSideChat;
@@ -93,7 +98,7 @@ export interface PromptPipelineDeps {
   watchDraftEntry: () => () => boolean;
 }
 
-export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineDeps) {
+export function createPromptPipeline(deps: PromptPipelineDeps) {
   const {
     sideChat,
     modelProvider,
@@ -113,7 +118,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     watchDraftEntry,
   } = deps;
   const { pushOperationFailure } = useWarningActions();
-  const { visibleWorkspace, mergedWorkspaces } = useWorkspaceViews();
+  const { activeWorkspaceId, visibleWorkspace, mergedWorkspaces } = useWorkspaceViews();
   const pushSendFailure = createSendFailureNotifier({
     pushOperationFailure,
     mapSendAuthFailure,
@@ -240,15 +245,19 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     }
     const held = session.worktree?.heldPrompt;
     if (held !== undefined && held.failure === undefined) {
-      showHeldPrompt(sid, held);
-      return;
+      if (!transcriptHasPrompt?.(sid, held.promptId)) {
+        showHeldPrompt(sid, held);
+        return;
+      }
+      const { heldPrompt: _sent, ...worktree } = session.worktree!;
+      sessionsStore().updateSession(sid, current => ({ ...current, worktree }));
     }
     const shown = promptStore().releaseHeldFirstPrompt(sid);
-    if (held !== undefined) importFailedHeldPrompt(sid, held);
-    else if (shown !== undefined && !worktreeHoldsPrompts(sid)) promptStore().addOptimisticMessage(sid, shown);
+    if (held?.failure !== undefined) importFailedHeldPrompt(sid, held);
+    else if (held === undefined && shown !== undefined && !worktreeHoldsPrompts(sid)) promptStore().addOptimisticMessage(sid, shown);
     sentToWorktreeHold.delete(sid);
     if (worktreeHoldsPrompts(sid) || worktreeBlocksSend(sid)) return;
-    if (held === undefined) resumeQueueIfIdle(sid);
+    if (held?.failure === undefined) resumeQueueIfIdle(sid);
     settleWorktreeWaiters(sid, true);
   }
 
@@ -274,22 +283,22 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     return modelProvider.activateSkill(skillName, args, attachments, sid, opts);
   }
 
-  function applyWorktreeSession(session: AppSession): void {
-    sessionsStore().updateSession(session.id, (current) => ({
-      ...current,
-      cwd: session.cwd,
-      worktree: session.worktree,
-    }));
-    syncWorktreeHold(session.id);
-  }
-
   async function runSessionWorktreeAction(
     sid: string,
     action: SessionWorktreeAction,
     input?: SessionWorktreeRetryInput,
   ): Promise<boolean> {
     try {
-      applyWorktreeSession(await getClientApi().sessionWorktreeAction(sid, action, input));
+      const before = sessionOf(sid)?.worktree?.setup;
+      const session = await getClientApi().sessionWorktreeAction(sid, action, input);
+      const live = sessionOf(sid)?.worktree?.setup;
+      const reply = session.worktree?.setup;
+      const unchanged = sameSetup(before, live) && before?.status === live?.status;
+      const finishesLiveSetup = live?.status === 'running' && sameSetup(live, reply) && reply?.status !== 'running';
+      if (unchanged || finishesLiveSetup) {
+        sessionsStore().updateSession(sid, current => ({ ...current, cwd: session.cwd, worktree: session.worktree }));
+        syncWorktreeHold(sid);
+      }
       return true;
     } catch (err) {
       pushOperationFailure('sessionWorktree', err, { sessionId: sid });
@@ -377,7 +386,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     const draftThinkingWrite = draftThinkingExplicit ? draftThinking : undefined;
     if (draftThinkingWrite !== undefined) {
       modeStore().thinkingBySession = { ...modeStore().thinkingBySession, [sid]: draftThinkingWrite };
-      markThinkingPending(rawState, sid);
+      markThinkingPending(modeStore(), sid);
     }
     markDraftPromotion({ workspaceId, sessionId: sid });
     modeStore().draftThinkingExplicit = false;
@@ -439,7 +448,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
   async function startSessionAndSendPrompt(
     workspaceId: string,
     prompt: PromptEnvelope,
-  ): Promise<{ sessionId: string | null; promptRejected: boolean; concurrent?: boolean }> {
+  ): Promise<{ sessionId: string | null; promptRejected: boolean; promptStopped?: boolean; concurrent?: boolean }> {
     if (!promptStore().tryBeginStartingFirstPrompt(workspaceId)) {
       return { sessionId: null, promptRejected: false, concurrent: true };
     }
@@ -449,7 +458,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
       if (!sid) return { sessionId: null, promptRejected: false };
       createdId = sid;
       const outcome = await submitPromptInternal(sid, prompt, { throughWorktreeHold: true });
-      return { sessionId: sid, promptRejected: outcome === 'rejected' };
+      return { sessionId: sid, promptRejected: outcome === 'rejected', ...(outcome === 'stopped' ? { promptStopped: true } : {}) };
     } catch (err) {
       pushOperationFailure('startSessionAndSendPrompt', err);
       return { sessionId: createdId, promptRejected: false };
@@ -626,8 +635,9 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
       editText?: string;
       followTowerMode?: boolean;
     },
-  ): Promise<'ok' | 'rejected' | 'queued'> {
+  ): Promise<SendOutcome> {
     if (opts?.throughWorktreeHold === true ? worktreeBlocksSend(sid) : queueHeld(sid)) return 'rejected';
+    const busyBeforeSubmit = activity.value !== 'idle';
     const { sessionGenAtEntry, endFlight } = beginSubmitFlight(sid);
     const { text, skills } = prompt;
     let delivery = opts?.delivery ?? 'queue';
@@ -635,7 +645,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     const promptId = newPromptId();
     const unsent = { stopped: false };
     unsentPrompts.set(promptId, unsent);
-    let outcome: 'ok' | 'rejected' | 'queued' | null = null;
+    let outcome: SendOutcome | null = null;
     const withdraw = (): 'ok' | 'rejected' => {
       rollBackSubmit(sid, tempId);
       outcome = unsent.stopped ? 'ok' : 'rejected';
@@ -654,7 +664,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
       const expectQueued =
         opts?.throughWorktreeHold !== true &&
         delivery !== 'steer' &&
-        (activity.value !== 'idle' ||
+        (busyBeforeSubmit ||
           (submitsInFlightBySession.get(sid) ?? 0) > 1 ||
           promptStore().isContinueTurnStarting(sid) ||
           isMainTurnRunning?.(sid) === true ||
@@ -709,7 +719,11 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
         ? await retryWhileOccupied(sid, attempt)
         : await attempt();
       if (result === null) return withdraw();
-      if (result.status === 'failed') throw new PromptFailedError(promptId);
+      if (result.aborted === true) {
+        rollBackSubmit(sid, tempId);
+        outcome = 'stopped';
+        return outcome;
+      }
       if (opts?.throughWorktreeHold === true) {
         sentToWorktreeHold.set(sid, { promptId, prompt });
         outcome = 'ok';
@@ -750,7 +764,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     } finally {
       unsentPrompts.delete(promptId);
       endFlight();
-      if (outcome === 'ok') resumeQueueIfIdle(sid);
+      if (outcome === 'ok' || outcome === 'stopped') resumeQueueIfIdle(sid);
     }
   }
 
@@ -796,7 +810,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     prompt: PromptEnvelope,
     editText?: string,
     opts?: { recoverConflicts?: boolean; forceQueue?: boolean },
-  ): Promise<'ok' | 'rejected' | 'queued'> {
+  ): Promise<SendOutcome> {
     const sid = sessionsStore().activeSessionId;
     if (!sid) return 'rejected';
 
@@ -820,11 +834,27 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     flushQueueHead(sid);
   }
 
+  async function sendTowerPrompt(text: string, editText?: string): Promise<void> {
+    const sid = sessionsStore().activeSessionId;
+    if (!sid) {
+      const wsId = activeWorkspaceId.value;
+      if (!wsId) return;
+      await startSessionAndSendPrompt(wsId, createPromptEnvelope({ text }));
+      return;
+    }
+    const busy = activity.value !== 'idle' || promptStore().inFlightBySession[sid] === true;
+    if (busy && (modeStore().towerModeBySession?.[sid] ?? false)) {
+      await steerPrompt(createPromptEnvelope({ text }));
+      return;
+    }
+    await sendPrompt(createPromptEnvelope({ text }), editText);
+  }
+
   async function steerPrompt(
     prompt: PromptEnvelope,
     editText?: string,
     targetSid?: string,
-  ): Promise<'ok' | 'rejected' | 'queued'> {
+  ): Promise<SendOutcome> {
     const sid = targetSid ?? sessionsStore().activeSessionId;
     if (!sid) return 'rejected';
     if (worktreeBlocksSend(sid)) return 'rejected';
@@ -1104,6 +1134,7 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
     wouldEnqueuePrompt,
     wouldSteerPrompt,
     sendPrompt,
+    sendTowerPrompt,
     resumeQueueIfIdle,
     steerPrompt,
     steerQueued,
@@ -1122,4 +1153,4 @@ export function usePromptPipeline(rawState: ExtendedState, deps: PromptPipelineD
   };
 }
 
-export type UsePromptPipeline = ReturnType<typeof usePromptPipeline>;
+export type UsePromptPipeline = ReturnType<typeof createPromptPipeline>;

@@ -4,6 +4,7 @@ export default {
   placeholderHints: "输入 <kbd>{'@'}</kbd> 引用文件，以 <kbd>/</kbd> 开头使用命令或技能",
   commandArgumentHint: '在 {command} 后输入{argument}',
   promptPredictionHint: '预测：{prediction}。按 Tab 或右方向键填入。',
+  promptPredictionChipLabel: '填入建议：{prediction}',
   send: '发送 ↵',
   queueLabel: '队列',
   placeholderRunning: '输入会加入队列 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 立即插入运行中的回合',
@@ -77,5 +78,12 @@ export default {
   pastedTextDiscardTitle: '放弃修改？',
   pastedTextDiscardMessage: '对这段粘贴文本的修改将会丢失。',
   pastedTextDiscard: '放弃',
-
+  linkEditTitle: '编辑链接',
+  linkTextLabel: '文本：',
+  linkUrlLabel: '链接：',
+  linkEditTextField: '文本',
+  linkEditUrlField: '链接',
+  linkEditInvalidUrl: '请输入有效的 http(s) 链接',
+  linkEditSave: '确定',
+  linkRemove: '移除链接',
 } as const;

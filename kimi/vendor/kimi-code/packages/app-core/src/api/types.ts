@@ -15,6 +15,11 @@ export type {
   FetchProviderModelsInput,
   FetchProviderModelsResult,
 } from '@moonshot-ai/kimi-code-product/provider-models';
+export type {
+  DesktopAnnouncement,
+  DesktopAnnouncementButton,
+  DesktopAnnouncementText,
+} from '@moonshot-ai/kimi-code-product/resource-configs';
 
 export interface AppUiPreferences {
   readonly revision: number;
@@ -609,9 +614,10 @@ export interface PromptSubmitResult {
   promptId: string;
   userMessageId: string;
   origin?: unknown;
-  status?: 'running' | 'queued' | 'failed';
-  acceptedAs: PromptAcceptance;
-  turnId?: string;
+  status?: 'queued';
+  submitted?: boolean;
+  aborted?: true;
+  acceptedAs?: PromptAcceptance;
 }
 
 export interface AppQueuedInput {
@@ -638,6 +644,12 @@ export interface ApprovalResponse {
   selectedLabel?: string;
 }
 
+export interface ApprovalReviewDetail {
+  outcome: 'escalated' | 'failed';
+  risk?: 'low' | 'medium' | 'high';
+  reason: string;
+}
+
 export interface AppApprovalRequest {
   approvalId: string;
   sessionId: string;
@@ -647,6 +659,7 @@ export interface AppApprovalRequest {
   toolName: string;
   action: string;
   display: unknown;
+  approvalDetail?: ApprovalReviewDetail;
 }
 
 export interface QuestionOption {
@@ -994,6 +1007,13 @@ export interface AppProvider {
   hasApiKey: boolean;
   status: 'connected' | 'error' | 'unconfigured';
   models?: string[];
+  registry?: AppProviderRegistryRef;
+}
+
+export interface AppProviderRegistryRef {
+  id: string;
+  url: string;
+  excluded: string[];
 }
 
 export interface AppProviderDetail extends AppProvider {
@@ -1021,6 +1041,7 @@ export interface AddProviderModelInput {
   protocol?: ProviderModelProtocol;
   maxOutputSize?: number;
   supportEfforts?: string[];
+  offEffort?: string;
   adaptiveThinking?: boolean;
 }
 
@@ -1057,6 +1078,9 @@ export interface AppCatalogModel {
   maxContextSize: number;
   capabilities?: string[];
   reasoning: boolean;
+  maxOutputSize?: number;
+  supportEfforts?: string[];
+  offEffort?: string;
 }
 
 export interface AppCatalogProvider {
@@ -1155,6 +1179,20 @@ export interface AppProviderCopyResult {
   providers: string[];
 }
 
+export interface SecondaryModelEntryObject {
+  description?: string;
+  effort?: string;
+}
+
+export type SecondaryModelEntry = string | SecondaryModelEntryObject;
+
+export interface SecondaryModelConfigPatch {
+  models?: Record<string, SecondaryModelEntry | null> | null;
+  followMain?: boolean | null;
+  providers?: string[] | null;
+  rule?: string | null;
+}
+
 export type ExperimentalProfile = 'cli' | 'desktop';
 
 export interface AppExperimentalConfig {
@@ -1167,12 +1205,17 @@ export interface AppConfig {
   defaultProvider?: string;
   defaultModel?: string;
   secondaryModel?: {
-    model?: string;
-    defaultModel?: string;
-    models?: Record<string, string>;
+    models?: Record<string, SecondaryModelEntry>;
     force?: boolean;
-    defaultEffort?: string;
+    followMain?: boolean;
+    providers?: string[];
+    rule?: string;
   } | null;
+  autoReview?: {
+    model?: string;
+    effort?: string;
+    timeoutMs?: number;
+  };
   models?: Record<string, unknown>;
   thinking?: { enabled?: boolean; effort?: string };
   planMode?: boolean;
@@ -1194,6 +1237,10 @@ export interface AppConfig {
   raw?: Record<string, unknown>;
   warnings?: readonly { domain?: string; message: string }[];
 }
+
+export type AppConfigPatch = Omit<Partial<AppConfig>, 'secondaryModel'> & {
+  secondaryModel?: SecondaryModelConfigPatch | null;
+};
 
 export interface EditableTextFile {
   path: string;
@@ -1245,7 +1292,7 @@ export interface AppCapabilityStatus {
   install: AppCapabilityInstallProgress;
 }
 
-export type AppPluginSource = 'local-path' | 'zip-url' | 'github';
+export type AppPluginSource = 'local-path' | 'zip-url' | 'github' | 'git';
 
 export type AppPluginOrigin = 'marketplace' | 'custom' | 'unknown';
 
@@ -1603,6 +1650,7 @@ export interface KimiWebApi {
   addProvider(input: AddProviderInput): Promise<AppProvider>;
   updateProvider(id: string, input: UpdateProviderInput): Promise<UpdateProviderResult>;
   deleteProvider(id: string): Promise<DeleteProviderResult>;
+  deleteProviderRegistry(id: string): Promise<void>;
   refreshProvider(id: string): Promise<ProviderRefreshResult>;
   refreshAllProviders(): Promise<ProviderRefreshResult>;
   refreshOAuthProviderModels(): Promise<ProviderRefreshResult>;
@@ -1622,7 +1670,7 @@ export interface KimiWebApi {
   downloadHostFile(path: string, opts?: { prefixBytes?: number; maxBytes?: number }): Promise<Blob>;
 
   getConfig(): Promise<AppConfig>;
-  setConfig(patch: Partial<AppConfig>): Promise<AppConfig>;
+  setConfig(patch: AppConfigPatch): Promise<AppConfig>;
   readHostTextFile(path: string): Promise<EditableTextFile>;
   writeHostTextFile(path: string, content: string, revision: string | null): Promise<{ revision: string }>;
 
@@ -1640,9 +1688,25 @@ export interface KimiWebApi {
   getUserInfo(): Promise<ManagedUserInfoResult>;
   listManagedWorkspaces(): Promise<ManagedWorkspacesResult>;
   switchManagedWorkspace(target: ManagedWorkspaceTarget): Promise<ManagedWorkspaceSwitchResult>;
+  listQuotaResetCards(query?: QuotaResetCardsQuery): Promise<QuotaResetCardsResult>;
+  getQuotaResetCardEligibility(
+    cardId: string,
+    options?: QuotaResetCardActionOptions,
+  ): Promise<QuotaResetCardEligibilityResult>;
+  useQuotaResetCard(
+    cardId: string,
+    options?: QuotaResetCardActionOptions,
+  ): Promise<QuotaResetCardUseResult>;
   getOAuthRegion(): Promise<OAuthRegion | null>;
   getClientConfig(name: string, options?: ReadRequestOptions): Promise<unknown>;
+  getResourceConfigItem(
+    name: string,
+    clientVersion: string,
+    options?: ReadRequestOptions,
+  ): Promise<AppResourceConfigItem | null>;
+  markResourceConfigItemShown(name: string, id: string): Promise<void>;
   getUiPreferences(): Promise<AppUiPreferences>;
+  getUrlMetadata(url: string): Promise<UrlMetadataResult>;
   patchUiPreferences(
     ops: readonly UiPreferenceOperation[],
     clientId: string,
@@ -1662,6 +1726,12 @@ export interface KimiWebApi {
     itemId: string,
     agentId?: string,
   ): Promise<SessionContextItemDetail>;
+}
+
+export interface UrlMetadataResult {
+  url: string;
+  title: string | null;
+  siteName: string | null;
 }
 
 export type OAuthRegion = 'mainland-cn' | 'global';
@@ -1711,6 +1781,11 @@ export interface BoosterWallet {
 export type ManagedQuotaResult =
   | { kind: 'ok'; quota: ManagedQuota }
   | { kind: 'error'; message: string; status?: number; errorCode?: string };
+
+export interface AppResourceConfigItem {
+  id: string;
+  content: Record<string, unknown>;
+}
 
 export interface ManagedUserInfo {
   userId: string;
@@ -1776,6 +1851,78 @@ export type ManagedWorkspaceSwitchResult =
       readonly warning?: string;
     }
   | { readonly kind: 'error'; readonly message: string; readonly status?: number; readonly errorCode?: string };
+
+export type QuotaResetCardStatus = 'available' | 'used' | 'expired';
+
+export interface QuotaResetCard {
+  readonly id: string;
+  readonly cardName: string;
+  readonly status: QuotaResetCardStatus;
+  readonly expiredAt: string;
+  readonly usedAt?: string;
+}
+
+export type QuotaResetIneligibleReason =
+  | 'none'
+  | 'not_paid_member'
+  | 'no_quota_used'
+  | 'card_expired'
+  | 'card_used'
+  | 'processing'
+  | 'unspecified';
+
+export interface QuotaResetCardsQuery {
+  readonly pageSize?: number;
+  readonly pageToken?: string;
+  readonly language?: string;
+}
+
+export interface QuotaResetCardActionOptions {
+  readonly language?: string;
+}
+
+export type QuotaResetCardsResult =
+  | {
+      readonly kind: 'ok';
+      readonly availableCards: readonly QuotaResetCard[];
+      readonly historyCards: readonly QuotaResetCard[];
+      readonly nextPageToken?: string;
+    }
+  | {
+      readonly kind: 'error';
+      readonly message: string;
+      readonly status?: number;
+      readonly errorCode?: string;
+    };
+
+export type QuotaResetCardEligibilityResult =
+  | {
+      readonly kind: 'ok';
+      readonly usable: boolean;
+      readonly reason: QuotaResetIneligibleReason;
+      readonly isLegacyPlan: boolean;
+      readonly resetCode5h: boolean;
+      readonly resetCode7d: boolean;
+    }
+  | {
+      readonly kind: 'error';
+      readonly message: string;
+      readonly status?: number;
+      readonly errorCode?: string;
+    };
+
+export type QuotaResetCardUseResult =
+  | {
+      readonly kind: 'ok';
+      readonly card: QuotaResetCard;
+      readonly quotaRefreshed: boolean;
+    }
+  | {
+      readonly kind: 'error';
+      readonly message: string;
+      readonly status?: number;
+      readonly errorCode?: string;
+    };
 
 export const BUSINESS_WORKSPACE_DISABLED_ERROR_CODE = 'business_workspace_disabled';
 
