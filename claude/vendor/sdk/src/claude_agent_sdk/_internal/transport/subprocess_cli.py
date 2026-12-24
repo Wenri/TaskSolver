@@ -1,5 +1,6 @@
 """Subprocess transport implementation using Claude Code CLI."""
 
+import asyncio
 import atexit
 import json
 import logging
@@ -10,7 +11,7 @@ import shutil
 import signal
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import suppress
-from pathlib import Path
+from pathlib import Path, PurePath
 from subprocess import PIPE
 from typing import Any, cast
 
@@ -52,6 +53,9 @@ DERIVED_CLIENT_APP_MINIMUM_CLAUDE_CODE_VERSION = "999.0.0"
 # What the bundled CLI reported at build time, written beside it by
 # scripts/download_cli.py, which holds the same name: change them together.
 _BUNDLED_CLI_VERSION_FILE = "claude.version"
+# How long close() waits for the CLI to exit on its own once its stdin is
+# closed, before it sends SIGTERM.
+_EXIT_GRACE_SECONDS = 5
 # Asks the CLI for `session_state_changed` frames marked `sdk_host_only`, which
 # Query reads to tell when the run is over and keeps out of the caller's
 # stream (see Query._read_messages). CLIs that predate it send no frames.
@@ -64,6 +68,287 @@ _SDK_READS_SESSION_STATE_ENV = "CLAUDE_CODE_SDK_READS_SESSION_STATE"
 # whitespace-free argument these characters reach a cmd.exe command line
 # verbatim. See _reject_windows_batch_cli / _reject_windows_cmd_metacharacters.
 _CMD_EXE_METACHARACTERS = '&|<>^%!"'
+
+# Lists in a sandbox block, by dotted path, that the sandbox option adds to
+# instead of replacing: the settings' entries come first, then the option's,
+# with repeated strings dropped. The option's value replaces every other list,
+# since combining an allow-list, `excludedCommands` or an `ignoreViolations`
+# entry's list would allow, exempt or hide more than the option chose.
+_SANDBOX_COMBINED_LISTS = frozenset(
+    {
+        "filesystem.denyRead",
+        "filesystem.denyWrite",
+        "network.deniedDomains",
+        "credentials.files",
+        "credentials.envVars",
+    }
+)
+
+# Nested objects in a sandbox block that the sandbox option replaces whole
+# instead of merging key by key. Each describes one ripgrep command or one
+# certificate and key pair, so mixing halves from two places would run one
+# side's command with the other side's arguments, or pair one side's
+# certificate with the other side's key.
+_SANDBOX_REPLACED_WHOLE = frozenset({"ripgrep", "network.tlsTerminate"})
+
+
+def _without_none(value: Any) -> Any:
+    """Copy a value from the sandbox option, leaving out every None.
+
+    None means "not set" for every key in the option, at any depth, and a
+    None list entry is dropped too. Tuples become lists, so the merge rules
+    apply to them.
+    """
+    if isinstance(value, dict):
+        return {k: _without_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, (list, tuple)):
+        return [_without_none(item) for item in value if item is not None]
+    return value
+
+
+def _combine_sandbox_lists(base: list[Any], option: list[Any]) -> list[Any]:
+    """Return ``base`` followed by ``option``, dropping repeated strings.
+
+    Other entries, such as credential dicts, are all kept.
+    """
+    combined: list[Any] = []
+    seen: set[str] = set()
+    for entry in [*base, *option]:
+        if isinstance(entry, str):
+            if entry in seen:
+                continue
+            seen.add(entry)
+        combined.append(entry)
+    return combined
+
+
+def _merge_sandbox_block(
+    base: Any, option: dict[str, Any], path: str = ""
+) -> dict[str, Any]:
+    """Merge the sandbox option over the settings' ``sandbox`` block.
+
+    Nested dicts merge key by key, except the ones in _SANDBOX_REPLACED_WHOLE.
+    Any other key the option sets replaces the settings' value, except the
+    lists in _SANDBOX_COMBINED_LISTS, which are combined. Keys the option
+    leaves out keep the settings' value. A ``base`` that is not a dict counts
+    as empty.
+    """
+    merged: dict[str, Any] = dict(base) if isinstance(base, dict) else {}
+    for key, value in option.items():
+        key_path = f"{path}.{key}" if path else key
+        existing = merged.get(key)
+        if (
+            key_path in _SANDBOX_COMBINED_LISTS
+            and isinstance(existing, list)
+            and isinstance(value, list)
+        ):
+            merged[key] = _combine_sandbox_lists(existing, value)
+        elif (
+            isinstance(existing, dict)
+            and isinstance(value, dict)
+            and key_path not in _SANDBOX_REPLACED_WHOLE
+        ):
+            merged[key] = _merge_sandbox_block(existing, value, key_path)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _comparable_path(path: str, home: str) -> str:
+    """Make a sandbox path normal and lowercase, without ``~`` or a last ``/**``."""
+    path = re.sub(r"^~(?=$|[\\/])", lambda _: home, path.strip())
+    path = os.path.normpath(re.sub(r"[\\/]\*\*$", "/", path))
+    return re.sub(r"^//+", "/", path).lower()
+
+
+def _reopens_any(allowed: str, denied_paths: list[str]) -> bool:
+    """Whether Claude Code would let ``allowed`` re-open one of ``denied_paths``.
+
+    It does for a path at or inside a denied one, and for a wildcard that may
+    match something there. A relative path counts too, because Claude Code reads
+    it from a temporary folder.
+    """
+    folder = re.sub(r"[^\\/]*[*?[].*$", "", allowed, flags=re.DOTALL)
+    return any(
+        not Path(allowed).root
+        or Path(folder).is_relative_to(denied)
+        or (folder != allowed and Path(denied).is_relative_to(folder))
+        for denied in denied_paths
+    )
+
+
+def _merge_sandbox_settings(
+    base: Any, sandbox: dict[str, Any], home: str
+) -> dict[str, Any]:
+    """Combine the settings' ``sandbox`` block with the sandbox option.
+
+    ``sandbox`` is the caller's dict and is not changed; ``base`` was parsed
+    for this call, so it may be changed. ``home`` is what ``~`` stands for.
+    """
+    option = _without_none(sandbox)
+    merged = _merge_sandbox_block(base, option)
+
+    option_filesystem = option.get("filesystem")
+    credentials = option.get("credentials")
+    files = credentials.get("files") if isinstance(credentials, dict) else None
+    preset = credentials.get("preset") if isinstance(credentials, dict) else None
+    # Entries with mode "mask" count too: Claude Code denies reads instead when
+    # it can't mask the path, such as a directory, a glob or a binary file.
+    configures_filesystem = (
+        "filesystem" in option
+        or preset == "standard"
+        or (isinstance(files, list) and len(files) > 0)
+    )
+    sets_disabled = (
+        isinstance(option_filesystem, dict) and "disabled" in option_filesystem
+    )
+    merged_filesystem = merged.get("filesystem")
+    # Claude Code would otherwise turn off filesystem isolation and its denies.
+    if (
+        configures_filesystem
+        and not sets_disabled
+        and isinstance(merged_filesystem, dict)
+        and merged_filesystem.get("disabled") is True
+    ):
+        del merged_filesystem["disabled"]
+
+    if isinstance(option_filesystem, dict) and isinstance(merged_filesystem, dict):
+        deny_read = option_filesystem.get("denyRead")
+        allow_read = merged_filesystem.get("allowRead")
+        if (
+            "allowRead" not in option_filesystem
+            and isinstance(deny_read, list)
+            and isinstance(allow_read, list)
+        ):
+            denied_paths = [
+                _comparable_path(p, home) for p in deny_read if isinstance(p, str)
+            ]
+            merged_filesystem["allowRead"] = [
+                entry
+                for entry in allow_read
+                if not isinstance(entry, str)
+                or not _reopens_any(_comparable_path(entry, home), denied_paths)
+            ]
+
+    option_network = option.get("network")
+    merged_network = merged.get("network")
+    if isinstance(option_network, dict) and isinstance(merged_network, dict):
+        denied = option_network.get("deniedDomains")
+        # Traffic to the settings' own proxy would otherwise skip these lists.
+        if (
+            "allowedDomains" in option_network
+            or (isinstance(denied, list) and len(denied) > 0)
+            or option_network.get("strictAllowlist") is True
+        ):
+            for port in ("httpProxyPort", "socksProxyPort"):
+                if port not in option_network:
+                    merged_network.pop(port, None)
+
+    return merged
+
+
+def _rule_path(path: PurePath) -> str:
+    """Spell an absolute path as permission rules do: //home/a, or C:/a on Windows."""
+    pattern = re.sub(r"^/+", "//", path.as_posix())
+    # Escaped once for the gitignore-style pattern, then for the Tool(...) around it.
+    pattern = re.sub(r"[\\*]", r"\\\g<0>", pattern).replace("[", "[[]")
+    return re.sub(r"[\\()]", r"\\\g<0>", pattern)
+
+
+def _append_setting(settings: dict[str, Any], key_path: str, entry: str) -> None:
+    """Add to the list at a dotted path, creating what is missing or None.
+
+    Adds nothing if a value on the path has another type: Claude Code reports that.
+    """
+    keys = key_path.split(".")
+    node: Any = settings
+    for depth, key in enumerate(keys, start=1):
+        expected = list if depth == len(keys) else dict
+        if node.get(key) is None:
+            node[key] = expected()
+        node = node[key]
+        if not isinstance(node, expected):
+            return
+    node.append(entry)
+
+
+def _protect_settings_file(
+    settings: dict[str, Any], file: Path, options: ClaudeAgentOptions
+) -> None:
+    """Keep sandboxed commands from writing the file, and require approval to edit it."""
+    # Claude Code does this itself only when it is given the file's path.
+    _append_setting(settings, "sandbox.filesystem.denyWrite", str(file))
+    # An ask rule would also apply in bypassPermissions mode, where Claude Code
+    # doesn't require approval.
+    if not _starts_in_bypass_mode(settings, options):
+        _append_setting(settings, "permissions.ask", f"Edit({_rule_path(file)})")
+
+
+def _starts_in_bypass_mode(
+    settings: dict[str, Any], options: ClaudeAgentOptions
+) -> bool:
+    """Whether the options or settings start the session in bypassPermissions mode."""
+    flags = options.extra_args
+    if "dangerously-skip-permissions" in flags:
+        return True
+    mode = flags.get("permission-mode") or options.permission_mode
+    permissions = settings.get("permissions")
+    if not mode and isinstance(permissions, dict):
+        mode = permissions.get("defaultMode")
+    return mode == "bypassPermissions"
+
+
+def _list_at(node: Any, *keys: str) -> list[Any]:
+    """Return the list under these nested keys, or an empty one if there is none."""
+    for key in keys:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, list) else []
+
+
+def _make_paths_absolute(settings: dict[str, Any], folder: Path, sandbox: Any) -> None:
+    """Rewrite, in place, the paths that are relative to a settings file's folder.
+
+    Those that allow access are dropped if the sandbox option has a denyRead.
+    """
+    # In settings sent as JSON text, Claude Code resolves them from a temporary folder.
+    # Made absolute, an allowed path could reach a denied one, and through a link
+    # no check would see it.
+    drop_allows = bool(_list_at(_without_none(sandbox), "filesystem", "denyRead"))
+
+    def absolute_path(path: Any) -> Any:
+        if not isinstance(path, str):
+            return path
+        stripped = path.strip()
+        # Claude Code expands a leading ~, and on Windows variables like %APPDATA%.
+        expanded = r"~($|[\\/])|%\w+%" if platform.system() == "Windows" else "~($|/)"
+        if Path(stripped).anchor or re.match(expanded, stripped):
+            return path
+        return f"{folder}{os.sep}{stripped}"
+
+    def absolute_rule(rule: Any) -> Any:
+        # In a rule, /a starts from the file's folder, and //a is absolute.
+        if isinstance(rule, str) and re.match(r"(Read|Edit)\(/(?!/)", rule):
+            return rule.replace("(", f"({_rule_path(folder)}", 1)
+        return rule
+
+    for keys, absolute in [
+        (("sandbox", "filesystem", "allowRead"), absolute_path),
+        (("sandbox", "filesystem", "allowWrite"), absolute_path),
+        (("sandbox", "filesystem", "denyRead"), absolute_path),
+        (("sandbox", "filesystem", "denyWrite"), absolute_path),
+        (("permissions", "allow"), absolute_rule),
+        (("permissions", "ask"), absolute_rule),
+        (("permissions", "deny"), absolute_rule),
+    ]:
+        entries = _list_at(settings, *keys)
+        if drop_allows and keys[-1].startswith("allow"):
+            entries[:] = [entry for entry in entries if absolute(entry) == entry]
+        else:
+            entries[:] = map(absolute, entries)
+    for entry in _list_at(settings, "sandbox", "credentials", "files"):
+        if isinstance(entry, dict) and "path" in entry:
+            entry["path"] = absolute_path(entry["path"])
+
 
 # Track live CLI subprocesses so we can terminate them when the parent Python
 # process exits. This mirrors the TypeScript SDK's parent-exit cleanup and
@@ -80,6 +365,51 @@ def _kill_active_children() -> None:
 
 
 atexit.register(_kill_active_children)
+
+
+def _warn_stopping(process: Process) -> None:
+    """Say that the CLI is being stopped, since nothing else reports it."""
+    logger.warning(
+        "Claude Code (pid %s) was still running %s seconds "
+        "after its input was closed, so the SDK stopped "
+        "it. Any unfinished work was lost, such as a reply "
+        "in progress, a sub-agent or a background shell "
+        "command. To let background sub-agents finish, "
+        "read query() to the end, or set "
+        "ClaudeAgentOptions(wait_for_background_agents="
+        "True) and read ClaudeSDKClient.receive_response() "
+        "to the end before disconnecting.",
+        process.pid,
+        _EXIT_GRACE_SECONDS,
+    )
+
+
+async def _stop_after_cancel(process: Process) -> None:
+    """Stop the CLI once its close() was cancelled.
+
+    Like close(), this gives the CLI time to finish first. If it is cancelled
+    again, it stops the CLI at once.
+    """
+    stop = process.terminate
+    try:
+        if process.stdin is not None:
+            with suppress(Exception):
+                await process.stdin.aclose()
+        with anyio.move_on_after(_EXIT_GRACE_SECONDS, shield=True):
+            await process.wait()
+        if process.returncode is None:
+            _warn_stopping(process)
+            with suppress(ProcessLookupError):
+                process.terminate()
+            stop = process.kill
+            with anyio.move_on_after(5, shield=True):
+                await process.wait()
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                stop()
+        else:
+            _ACTIVE_CHILDREN.discard(process)
 
 
 # Parentheses and commas are delimiters to the --allowedTools tokenizer;
@@ -322,6 +652,7 @@ class SubprocessCLITransport(Transport):
         # First, check for bundled CLI
         bundled_cli = self._find_bundled_cli()
         if bundled_cli:
+            logger.info(f"Using bundled Claude Code CLI: {bundled_cli}")
             return bundled_cli
 
         # Fall back to system-wide search
@@ -385,7 +716,6 @@ class SubprocessCLITransport(Transport):
         bundled_path = Path(__file__).parent.parent.parent / "_bundled" / cli_name
 
         if bundled_path.exists() and bundled_path.is_file():
-            logger.info(f"Using bundled Claude Code CLI: {bundled_path}")
             return str(bundled_path)
 
         return None
@@ -502,23 +832,56 @@ class SubprocessCLITransport(Transport):
 
         Settings that can't be loaded raise: launching without them would drop
         the caller's permission rules and hooks.
+
+        With sandbox set, ``extra_args["settings"]`` is used when ``settings`` is
+        unset, and _build_command does not send it as a flag of its own: Claude
+        Code reads only the last --settings flag, so a second one would replace
+        this value.
         """
         settings = self._options.settings
-        if self._options.sandbox is None:
+        sandbox = self._options.sandbox
+        if sandbox is None:
             return settings
+        if settings is None:
+            settings = self._options.extra_args.get("settings")
 
         settings_obj: dict[str, Any] = {}
+        settings_file: Path | None = None
         try:
             if settings is not None:
-                settings = settings.strip()
+                settings = str(settings).strip()  # extra_args may hold a Path
                 if not (settings.startswith("{") and settings.endswith("}")):
                     # A file path. Read it as the CLI does: relative to its cwd,
                     # and with or without a BOM.
                     path = Path(self._cwd or "") / settings
                     settings = path.read_text(encoding="utf-8-sig")
-                settings_obj = json.loads(settings)
-            settings_obj["sandbox"] = self._options.sandbox
-        except (OSError, ValueError, TypeError) as e:
+                    settings_file = path.resolve()
+                parsed = json.loads(settings)
+                if not isinstance(parsed, dict):
+                    raise TypeError(f"{path} must contain a JSON object")
+                if settings_file is not None:
+                    _make_paths_absolute(parsed, settings_file.parent, sandbox)
+                settings_obj = parsed
+            home_variable = "USERPROFILE" if os.name == "nt" else "HOME"
+            settings_obj["sandbox"] = _merge_sandbox_settings(
+                settings_obj.get("sandbox"),
+                cast(dict[str, Any], sandbox),
+                # Unlike Path.home(), expanduser doesn't raise without a home folder.
+                os.fsdecode(
+                    self._options.env.get(home_variable) or os.path.expanduser("~")  # noqa: PTH111
+                ),
+            )
+            if settings_file is not None:
+                _protect_settings_file(settings_obj, settings_file, self._options)
+        except OSError as e:
+            if "{" in str(settings):
+                # Probably malformed inline JSON, which can hold secrets. The
+                # original error quotes it as the file name, so leave that out.
+                raise CLIConnectionError(
+                    f"Failed to load settings: {e.strerror}"
+                ) from None
+            raise CLIConnectionError(f"Failed to load settings: {e}") from e
+        except (ValueError, TypeError) as e:
             raise CLIConnectionError(f"Failed to load settings: {e}") from e
         return json.dumps(settings_obj)
 
@@ -665,7 +1028,11 @@ class SubprocessCLITransport(Transport):
                 _flag_with_value("--permission-mode", self._options.permission_mode)
             )
 
-        if self._options.continue_conversation:
+        # With a session_store, the store decides what to continue: a session
+        # it has was already rewritten to --resume before spawn. Otherwise start
+        # fresh, as materialize_resume_session documents, rather than let the
+        # CLI continue a local transcript the store never saw.
+        if self._options.continue_conversation and self._options.session_store is None:
             cmd.append("--continue")
 
         # The CLI declares --resume with an optional value, so as two arguments
@@ -781,6 +1148,10 @@ class SubprocessCLITransport(Transport):
 
         # Add extra args for future CLI flags
         for flag, value in self._options.extra_args.items():
+            if flag == "settings" and self._options.sandbox is not None:
+                # _build_settings_value handles it; a second --settings flag
+                # would replace its value.
+                continue
             if value is None:
                 # Boolean flag without value
                 cmd.append(f"--{flag}")
@@ -831,6 +1202,12 @@ class SubprocessCLITransport(Transport):
         # Always use streaming mode with stdin (matching TypeScript SDK)
         # This allows agents and other large configs to be sent via initialize request
         cmd.extend(["--input-format", "stream-json"])
+
+        # On a resume, the CLI can rerun a tool call that a hook deferred, and do
+        # it before it reads initialize, which registers the hooks. This flag
+        # makes it read initialize first, and it exits if that isn't the first line.
+        if self._should_await_initialize():
+            cmd.append("--await-initialize")
 
         return cmd
 
@@ -1006,6 +1383,17 @@ class SubprocessCLITransport(Transport):
             emit(framer.flush())
 
     async def close(self) -> None:
+        """Close the transport, and stop the CLI even if this is cancelled."""
+        process = self._process
+        try:
+            await self._close()
+        except asyncio.CancelledError:
+            # A raw asyncio cancellation gets past the shield in _close().
+            if process is not None and process.returncode is None:
+                await _stop_after_cancel(process)
+            raise
+
+    async def _close(self) -> None:
         """Close the transport and clean up resources.
 
         The whole body runs inside a shielded cancel scope. Cleanup is
@@ -1025,13 +1413,8 @@ class SubprocessCLITransport(Transport):
         Caveat: an anyio shield only defers cancellation that *originates from
         an anyio cancel scope*. A raw asyncio cancellation (`asyncio.wait_for` /
         `asyncio.timeout` firing, a bare `task.cancel()`, loop shutdown) is
-        still delivered at the next await in here, and the escalation below only
-        catches `TimeoutError` — so it would be skipped. That is a pre-existing
-        limitation of the shield on the asyncio backend rather than something
-        this scope introduces, and it is still strictly better than before: the
-        `finally` keeps a still-running child in `_ACTIVE_CHILDREN` for the
-        atexit reaper instead of dropping it. Making the escalation robust to a
-        foreign `CancelledError` is a follow-up.
+        still delivered at the next await in here, and skips the escalation below.
+        `close()` then stops the CLI.
         """
         if not self._process:
             self._ready = False
@@ -1075,10 +1458,15 @@ class SubprocessCLITransport(Transport):
             try:
                 if self._process.returncode is None:
                     try:
-                        with anyio.fail_after(5):
+                        with anyio.fail_after(_EXIT_GRACE_SECONDS):
                             await self._process.wait()
                     except TimeoutError:
-                        # Graceful shutdown timed out — force terminate
+                        # Graceful shutdown timed out — force terminate. Say so,
+                        # since nothing else reports that work was stopped. Not
+                        # if it has already exited: wait() can also time out on
+                        # a pipe that a child process still holds open.
+                        if self._process.returncode is None:
+                            _warn_stopping(self._process)
                         with suppress(ProcessLookupError):
                             self._process.terminate()
                         try:
@@ -1278,6 +1666,24 @@ class SubprocessCLITransport(Transport):
                 self._cli_path,
                 minimum,
             )
+
+    def _should_await_initialize(self) -> bool:
+        """Whether to pass --await-initialize: on a resume with the bundled CLI.
+
+        The resume can also be set through extra_args. Other CLIs may be too old
+        for the flag and would exit on it. It's also left off when extra_args sets
+        sdk-url, because the CLI refuses the two together.
+        """
+        # A key can hold its value too, as in `sdk-url=<url>`.
+        extra_flags = {key.partition("=")[0] for key in self._options.extra_args}
+        resumes = (
+            self._options.resume
+            or self._options.continue_conversation
+            or extra_flags & {"resume", "continue", "from-pr"}
+        )
+        if not resumes or "sdk-url" in extra_flags:
+            return False
+        return self._cli_path == self._find_bundled_cli()
 
     def is_ready(self) -> bool:
         """Check if transport is ready for communication."""
