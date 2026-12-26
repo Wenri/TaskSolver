@@ -16,9 +16,11 @@ import type {
   ConversationTurnHeader,
   UserMessageItem,
 } from '@moonshot-ai/app-core/conversation';
+import { deferred } from '@moonshot-ai/testkit/fixtures';
 import { initClientApi, resetClientApi } from '../src/client/api';
 import { createFakeKimiWebApi } from '../src/testing/fakeKimiWebApi';
 import { resetKimiClientDeps, setKimiClientDeps } from '../src/client/deps';
+import { heldPromptFixture, sessionWorktree } from '../src/testing/worktreeFixtures';
 import { agentState } from './agentFrames';
 import { networkError } from './daemonErrors';
 
@@ -134,7 +136,7 @@ async function boot(
     close: vi.fn(),
   };
   const submitPrompt = vi.fn<(sid: string, input: PromptSubmission) => Promise<PromptSubmitResult>>(
-    async (_sid, input) => ({ promptId: input.promptId!, userMessageId: input.promptId!, status: 'running' }),
+    async (_sid, input) => ({ promptId: input.promptId!, userMessageId: input.promptId!, acceptedAs: 'turn' }),
   );
   const getGitStatus = vi.fn(async () => ({ branch: '', ahead: 0, behind: 0, entries: {}, additions: 0, deletions: 0, pullRequest: null }));
   const getSessionWarnings = vi.fn(async () => []);
@@ -192,7 +194,8 @@ async function boot(
   for (const key of Object.keys(clientApiMock)) delete clientApiMock[key];
   Object.assign(clientApiMock, api);
 
-  const { useKimiWebClient } = await import('../src/client/useKimiWebClient');
+  const { startKimiClient, useKimiWebClient } = await import('../src/client/useKimiWebClient');
+  startKimiClient();
   const { warningsStore } = await import('../src/stores/warnings');
   const client = useKimiWebClient();
   await client.load();
@@ -216,6 +219,7 @@ async function boot(
     status: outcome === undefined ? 'running' : 'ended',
     outcome,
     started_at: AT,
+    ended_at: outcome === undefined ? undefined : new Date().toISOString(),
     steps: [],
     ...extra,
   });
@@ -245,10 +249,59 @@ async function boot(
     canceledPromptIds?: Parameters<NonNullable<KimiEventHandlers['onAgentQueue']>>[3],
   ) => handlers!.onAgentQueue?.(sid, 'main', inputs, canceledPromptIds);
 
-  return { api, client, connection, submitPrompt, frame, startTurn, endTurn, agentStatus, event, queue, sentPromptId, warningsStore, turnEndReads };
+  return { api, client, connection, submitPrompt, frame, header, startTurn, endTurn, agentStatus, event, queue, sentPromptId, warningsStore, turnEndReads };
 }
 
 describe('conversation events in the client', () => {
+  it.each(['before', 'after'] as const)('releases the worktree prompt when its echo arrives %s the local-mode snapshot', async (order) => {
+    const h = await boot();
+    const heldPrompt = heldPromptFixture();
+    const local = { ...session('s1'), worktree: sessionWorktree('local', { heldPrompt }) };
+    const snapshot = () => h.event('s1', { type: 'sessionWorkChanged', sessionId: 's1', busy: false, mainTurnActive: false, session: local });
+    const users = () => h.client.turns.value.filter(turn => turn.role === 'user').map(turn => turn.text);
+    if (order === 'after') snapshot();
+    await Promise.resolve();
+    expect(users()).toEqual(order === 'after' ? ['hello'] : []);
+    h.startTurn('s1', 0, heldPrompt.promptId, 'hello');
+    h.endTurn('s1', 0);
+    if (order === 'before') snapshot();
+    await Promise.resolve();
+
+    expect(users()).toEqual(['hello']);
+    await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'next' }))).resolves.toBe('ok');
+    expect(h.submitPrompt).toHaveBeenCalledTimes(1);
+    expect(h.submitPrompt.mock.calls[0]![1].content).toEqual([{ type: 'text', text: 'next' }]);
+  });
+
+  it('sends a follow-up queued behind a held first prompt exactly once after the matching turn ends', async () => {
+    const h = await boot();
+    const heldPrompt = heldPromptFixture();
+    const local = { ...session('s1'), worktree: sessionWorktree('local', { heldPrompt }) };
+    h.event('s1', { type: 'sessionWorkChanged', sessionId: 's1', busy: false, mainTurnActive: false, session: local });
+    await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'next' }))).resolves.toBe('queued');
+    h.startTurn('s1', 0, heldPrompt.promptId, 'hello');
+    await Promise.resolve();
+    expect(h.submitPrompt).not.toHaveBeenCalled();
+    h.endTurn('s1', 0);
+    await vi.waitFor(() => expect(h.submitPrompt).toHaveBeenCalledTimes(1));
+    expect(h.submitPrompt.mock.calls[0]![1].content).toEqual([{ type: 'text', text: 'next' }]);
+    expect(h.client.queued.value).toEqual([]);
+  });
+
+  it('keeps a distinct worktree prompt held when the same text or a different session echoes', async () => {
+    const h = await boot({ sessionIds: ['s1', 's2'] });
+    const heldPrompt = heldPromptFixture();
+    const local = { ...session('s1'), worktree: sessionWorktree('local', { heldPrompt }) };
+    h.event('s1', { type: 'sessionWorkChanged', sessionId: 's1', busy: false, mainTurnActive: false, session: local });
+    await Promise.resolve();
+    h.startTurn('s2', 0, heldPrompt.promptId, 'hello');
+    h.endTurn('s2', 0);
+    h.startTurn('s1', 0, 'other-id', 'hello');
+    h.endTurn('s1', 0);
+    await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'next' }))).resolves.toBe('queued');
+    expect(h.submitPrompt).not.toHaveBeenCalled();
+  });
+
   it('opens a live MCP wait only for the foreground client that sent the prompt, never for a snapshot or a greeting alone', async () => {
     const h = await boot();
     const openExternal = vi.fn(async () => {});
@@ -278,7 +331,7 @@ describe('conversation events in the client', () => {
     const noteTurnEnded = vi.spyOn(sessionRatingStore(), 'noteMainTurnEnded');
     let answer!: () => void;
     h.submitPrompt.mockImplementationOnce((_sid, input) => new Promise((resolve) => {
-      answer = () => resolve({ promptId: input.promptId!, userMessageId: input.promptId!, status: 'running', acceptedAs: 'turn' });
+      answer = () => resolve({ promptId: input.promptId!, userMessageId: input.promptId!, acceptedAs: 'turn' });
     }));
     const sent = h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'quick work' }));
     await vi.waitFor(() => expect(h.submitPrompt).toHaveBeenCalledTimes(1));
@@ -300,6 +353,56 @@ describe('conversation events in the client', () => {
 
     answer();
     await expect(sent).resolves.toBe('ok');
+  });
+
+  it.each([
+    ['blocked', 'before'],
+    ['blocked', 'after'],
+    ['error', 'before'],
+    ['error', 'after'],
+  ] as const)('drops the optimistic bubble of a prompt whose turn ended %s before it started when the turn arrives %s the submit response', async (endReason, order) => {
+    const h = await boot();
+    let answer!: () => void;
+    h.submitPrompt.mockImplementationOnce((_sid, input) => new Promise((resolve) => {
+      answer = () => resolve({ promptId: input.promptId!, userMessageId: input.promptId!, status: 'queued', acceptedAs: 'turn' });
+    }));
+    const sent = h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'blocked work' }));
+    await vi.waitFor(() => expect(h.submitPrompt).toHaveBeenCalledTimes(1));
+    const blockedTurn = () => {
+      h.agentStatus('s1', 'running');
+      h.agentStatus('s1', 'idle');
+      h.frame('s1', {
+        type: 'turns',
+        has_more: false,
+        turns: [endedTurn(0, { outcome: 'failed', end_reason: endReason, prompt_ids: [h.sentPromptId(0)], items: [] })],
+      });
+    };
+
+    if (order === 'before') blockedTurn();
+    answer();
+    await expect(sent).resolves.toBe('ok');
+    if (order === 'after') blockedTurn();
+
+    await vi.waitFor(() => expect(h.client.working.value).toBe(false));
+    expect(h.client.turns.value.filter((turn) => turn.role === 'user')).toEqual([]);
+    expect(h.client.inFlight.value).toBe(false);
+  });
+
+  it('hands a prompt the server aborted before it entered the queue back as a stopped send', async () => {
+    const h = await boot();
+    h.warningsStore().resetWarnings();
+    h.submitPrompt.mockImplementationOnce(async (_sid, input) => ({
+      promptId: input.promptId!,
+      userMessageId: input.promptId!,
+      submitted: false,
+      aborted: true,
+    }));
+    const sent = h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'aborted while preparing' }));
+    expect(await sent).toBe('stopped');
+    await vi.waitFor(() => expect(h.client.turns.value.filter((turn) => turn.role === 'user')).toEqual([]));
+    expect(h.client.inFlight.value).toBe(false);
+    expect(h.client.working.value).toBe(false);
+    expect(h.warningsStore().warnings).toEqual([]);
   });
 
   it('runs the turn-end effects of a local prompt whose turn already ended on the first page', async () => {
@@ -369,18 +472,14 @@ describe('conversation events in the client', () => {
 
   it('rolls back a prompt the server failed before it started a turn', async () => {
     const h = await boot();
-    h.submitPrompt.mockImplementationOnce(async (_sid, input) => ({
-      promptId: input.promptId!,
-      userMessageId: input.promptId!,
-      status: 'failed',
-    }));
+    h.submitPrompt.mockRejectedValueOnce(new Error('prompt rejected before its turn'));
     await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'gated' }))).resolves.toBe('rejected');
     expect(h.client.turns.value).toEqual([]);
     expect(h.client.inFlight.value).toBe(false);
     expect(h.warningsStore().warnings).toContainEqual(expect.objectContaining({
       severity: 'error',
-      title: 'warnings.sendFailedTitle',
-      message: 'warnings.promptFailedMessage',
+      title: 'warnings.operationFailedTitle',
+      message: 'warnings.operationFailedMessage',
     }));
 
     await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'next' }))).resolves.toBe('ok');
@@ -469,6 +568,94 @@ describe('conversation events in the client', () => {
     await vi.waitFor(() => expect(h.warningsStore().warnings).toContainEqual(told));
   });
 
+  it('moves and withdraws the selected local prompt even when another prompt has the same text', async () => {
+    const { client, submitPrompt } = await boot();
+    const abort = vi.fn(async () => ({ aborted: true }));
+    const move = vi.fn(async () => {});
+    clientApiMock['abortQueuedPrompt'] = abort;
+    clientApiMock['moveQueuedPrompt'] = move;
+
+    client.enqueue(client.createPromptEnvelope({ text: 'repeat' }), 'first draft');
+    client.enqueue(client.createPromptEnvelope({ text: 'middle' }), 'middle draft');
+    client.enqueue(client.createPromptEnvelope({ text: 'repeat' }), 'last draft');
+    const queue = () => client.queued.value.map(({ id, text, editText }) => ({ id, text, editText }));
+    const initial = queue();
+    expect(initial).toMatchObject([
+      { text: 'repeat', editText: 'first draft' },
+      { text: 'middle', editText: 'middle draft' },
+      { text: 'repeat', editText: 'last draft' },
+    ]);
+    const [first, middle, last] = initial;
+
+    await client.reorderQueue(last!.id, middle!.id);
+    expect(queue()).toEqual([first, last, middle]);
+    expect(await client.unqueue(last!.id)).toBe(true);
+    expect(queue()).toEqual([first, middle]);
+    expect(submitPrompt).not.toHaveBeenCalled();
+    expect(move).not.toHaveBeenCalled();
+    expect(abort).not.toHaveBeenCalled();
+  });
+
+  it('withdraws only the selected server prompt when a local draft has the same text', async () => {
+    const h = await boot();
+    const abort = vi.fn(async () => ({ aborted: true }));
+    clientApiMock['abortQueuedPrompt'] = abort;
+    h.startTurn('s1', 0, 'p_running', 'work');
+    h.queue('s1', [{ promptId: 'p_remote', content: [{ type: 'text', text: 'same' }], createdAt: AT }]);
+    h.client.enqueue(h.client.createPromptEnvelope({ text: 'same' }), 'local draft');
+    expect(h.client.queued.value).toHaveLength(2);
+    expect(h.client.queued.value).toContainEqual(expect.objectContaining({ id: 'p_remote', text: 'same' }));
+    const draft = h.client.queued.value.find(item => item.editText === 'local draft');
+    expect(draft).toMatchObject({ text: 'same', editable: true });
+
+    expect(await h.client.unqueue('p_remote')).toBe(true);
+    expect(abort).toHaveBeenCalledExactlyOnceWith('s1', 'main', 'p_remote');
+    expect(h.client.queued.value).toEqual([draft]);
+  });
+
+  it('withdraws either end of a local queue without disturbing identical messages', async () => {
+    const { client } = await boot();
+    const abort = vi.fn(async () => ({ aborted: true }));
+    clientApiMock['abortQueuedPrompt'] = abort;
+    for (const draft of ['A', 'B', 'C']) client.enqueue(client.createPromptEnvelope({ text: 'repeat' }), draft);
+    const entries = () => client.queued.value.map(({ id, editText }) => ({ id, editText }));
+    const [first, middle, last] = entries();
+    expect(entries().map(entry => entry.editText)).toEqual(['A', 'B', 'C']);
+
+    expect(await client.unqueue(last!.id)).toBe(true);
+    expect(entries()).toEqual([first, middle]);
+    expect(await client.unqueue(first!.id)).toBe(true);
+    expect(entries()).toEqual([middle]);
+    expect(abort).not.toHaveBeenCalled();
+  });
+
+  it.each(['confirmed', 'offline'])('applies a delayed withdrawal to its original session and latest queue (%s)', async (result) => {
+    const { client, queue, startTurn } = await boot({ sessionIds: ['s1', 's2'] });
+    const reply = deferred<{ aborted: boolean }>();
+    const abort = vi.fn(() => reply.promise);
+    clientApiMock['abortQueuedPrompt'] = abort;
+    const entry = (promptId: string) => ({ promptId, content: [{ type: 'text' as const, text: 'same' }], createdAt: AT });
+    const ids = () => client.queued.value.map(item => item.id);
+    startTurn('s1', 0, 'running', 'work');
+    queue('s1', [entry('first'), entry('target')]);
+    expect(ids()).toEqual(['first', 'target']);
+
+    const removal = client.unqueue('target');
+    await vi.waitFor(() => expect(abort).toHaveBeenCalledExactlyOnceWith('s1', 'main', 'target'));
+    await client.selectSession('s2');
+    queue('s2', [entry('other')]);
+    queue('s1', [entry('first'), entry('target'), entry('arrived')]);
+    expect(ids()).toEqual(['other']);
+
+    if (result === 'confirmed') reply.resolve({ aborted: true });
+    else reply.reject(networkError());
+    expect(await removal).toBe(result === 'confirmed');
+    expect(ids()).toEqual(['other']);
+    await client.selectSession('s1');
+    expect(ids()).toEqual(result === 'confirmed' ? ['first', 'arrived'] : ['first', 'target', 'arrived']);
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
   it('mirrors a prompt queued on the server while the echoed turn runs until the server queue drains', async () => {
     const h = await boot();
     await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text: 'first' }))).resolves.toBe('ok');
@@ -502,6 +689,32 @@ describe('conversation events in the client', () => {
     h.queue('s1', []);
     h.frame('s1', { type: 'turn.ended', turn: { ...running, status: 'ended', outcome: 'completed' } });
     await vi.waitFor(() => expect(h.client.queued.value).toEqual([]));
+  });
+
+  it('reads the editable draft from the server queue after submitting the rewritten text', async () => {
+    const h = await boot();
+    const text = '> 引用';
+    const draft = '[引用](kimi-code-composer://quote/%E5%BC%95%E7%94%A8) ';
+    h.startTurn('s1', 0, 'p_first', 'first');
+    h.submitPrompt.mockImplementationOnce(async (_sid, input) => ({
+      promptId: input.promptId!, userMessageId: input.promptId!, status: 'queued', acceptedAs: 'queue',
+    }));
+
+    await expect(h.client.sendPrompt(h.client.createPromptEnvelope({ text }), draft)).resolves.toBe('queued');
+    expect(h.submitPrompt).toHaveBeenCalledOnce();
+    const request = h.submitPrompt.mock.calls[0]![1];
+    const id = h.sentPromptId(0);
+    expect(request.content).toEqual([{ type: 'text', text }]);
+    expect(request.metadata).toMatchObject({ edit_text: draft });
+    expect(h.client.queued.value).toEqual([]);
+
+    const item = { promptId: id, content: request.content, createdAt: AT, clientMetadata: request.metadata };
+    h.queue('s1', [item]);
+    expect(h.client.queued.value).toMatchObject([{ id, text, editText: draft, editable: true }]);
+
+    const updated = 'Edited on another client';
+    h.queue('s1', [{ ...item, clientMetadata: { ...request.metadata, edit_text: updated } }]);
+    expect(h.client.queued.value).toMatchObject([{ id, text, editText: updated, editable: true }]);
   });
 
   it('keeps a queued prompt out of the transcript from submit until it leaves the server queue to run', async () => {
@@ -648,6 +861,37 @@ describe('conversation events in the client', () => {
     safeRemove(draftStorageKey('s1'));
     expect(predict).toHaveBeenCalledTimes(3);
 
+    const staleEndedAt = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString();
+    h.frame('s1', {
+      type: 'turns',
+      turns: [{ ...h.header(4, 'completed', 't_stale_snapshot', { ended_at: staleEndedAt }), items: [] }],
+      has_more: false,
+    });
+    h.frame('s1', { type: 'turn.started', turn: h.header(4, undefined, 't_stale_replay') });
+    h.frame('s1', { type: 'turn.ended', turn: h.header(4, 'completed', 't_stale_replay', { ended_at: staleEndedAt }) });
+    h.agentStatus('s1', 'idle');
+    expect(h.client.acceptPromptPrediction('tab')).toBeNull();
+    await Promise.resolve();
+    expect(predict).toHaveBeenCalledTimes(3);
+    expect(h.client.promptPredictionHasTurn.value).toBe(false);
+
+    const freshSnapshotEndedAt = new Date(Date.now() - 30_000).toISOString();
+    predict.mockResolvedValueOnce('from fresh snapshot');
+    h.frame('s1', {
+      type: 'turns',
+      turns: [{ ...h.header(5, 'completed', 't_fresh_snapshot', { ended_at: freshSnapshotEndedAt }), items: [] }],
+      has_more: false,
+    });
+    await vi.waitFor(() => expect(predict).toHaveBeenCalledTimes(4));
+    expect(predict).toHaveBeenLastCalledWith('s1', {
+      predictionId: expect.any(String),
+      expectedTurnId: 5,
+    });
+    h.frame('s1', { type: 'turn.started', turn: h.header(5, undefined, 't_fresh_snapshot') });
+    h.frame('s1', { type: 'turn.ended', turn: h.header(5, 'completed', 't_fresh_snapshot', { ended_at: freshSnapshotEndedAt }) });
+    h.agentStatus('s1', 'idle');
+    expect(predict).toHaveBeenCalledTimes(4);
+
     const { createPromptPrediction } = await import('../src/client/promptPrediction');
     let activeSession = 's1';
     let emptyInput = true;
@@ -659,6 +903,7 @@ describe('conversation events in the client', () => {
       api: () => ({
         predictNextPrompt: directPredict,
       }),
+      activeSessionId: () => activeSession,
       isActiveSession: (sessionId) => sessionId === activeSession,
       canPredict: (sessionId) => sessionId === activeSession,
       hasEmptyInput: () => emptyInput,
@@ -673,7 +918,7 @@ describe('conversation events in the client', () => {
     await Promise.resolve();
     await Promise.resolve();
     directController.handleTurnStarted('s2');
-    directController.handleTurnEnded('s2', 'background', 99, true);
+    directController.handleTurnEnded('s2', 'background', 0, true);
     expect(directController.suggestion.value).toMatchObject({ text: 'first result' });
     expect(directPredict).toHaveBeenCalledTimes(1);
     emptyInput = false;

@@ -138,6 +138,7 @@ const ROUTES = {
   addProvider: 'local',
   updateProvider: 'local',
   deleteProvider: 'local',
+  deleteProviderRegistry: 'local',
   refreshProvider: 'local',
   refreshAllProviders: 'local',
   refreshOAuthProviderModels: 'local',
@@ -166,9 +167,15 @@ const ROUTES = {
   getUserInfo: 'local',
   listManagedWorkspaces: 'local',
   switchManagedWorkspace: 'local',
+  listQuotaResetCards: 'local',
+  getQuotaResetCardEligibility: 'local',
+  useQuotaResetCard: 'local',
   getOAuthRegion: 'local',
   getClientConfig: 'local',
+  getResourceConfigItem: 'local',
+  markResourceConfigItemShown: 'local',
   getUiPreferences: 'local',
+  getUrlMetadata: 'local',
   patchUiPreferences: 'local',
   importUiPreferences: 'local',
 } as const satisfies Record<keyof KimiWebApi, Route>;
@@ -519,6 +526,7 @@ export class HostRouter implements HostRoutingControls {
     return {
       ...handlers,
       onEvent: (event, meta) => {
+        if (event.type === 'hostsChanged') return;
         handlers.onEvent(this.rewriteEvent(hostId, event), { ...meta, hostId });
       },
       onError: () => {},

@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{
   level?: 'raised' | 'grouped';
   initialFocus?: HTMLElement | string | (() => HTMLElement | null | undefined);
   focusOnOpen?: boolean;
+  topmost?: boolean;
 }>(), {
   closeOnOverlay: true,
   closeOnEsc: true,
@@ -44,6 +45,8 @@ let previouslyFocused: Element | null = null;
 
 const dialogId = Symbol('kimi-dialog');
 const isTop = computed(() => topDialogId.value === dialogId);
+
+defineExpose({ isTop });
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -105,7 +108,7 @@ watch(
   () => props.open,
   async (isOpen) => {
     if (isOpen) {
-      pushDialog(dialogId);
+      pushDialog(dialogId, props.topmost);
       previouslyFocused = document.activeElement;
       if (props.focusOnOpen) {
         await nextTick();
@@ -142,7 +145,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="ui-dialog__overlay" @mousedown="onOverlayClick">
+    <div v-if="open" class="ui-dialog__overlay" :class="{ 'ui-dialog__overlay--topmost': topmost }" @mousedown="onOverlayClick">
       <div
         ref="panel"
         class="ui-dialog"
@@ -185,6 +188,7 @@ onBeforeUnmount(() => {
   background: rgba(13, 17, 23, 0.28);
   animation: kimi-dialog-overlay-in var(--duration-base) var(--ease-out);
 }
+.ui-dialog__overlay--topmost { z-index: var(--z-max); }
 @keyframes kimi-dialog-overlay-in {
   from { opacity: 0; }
   to { opacity: 1; }

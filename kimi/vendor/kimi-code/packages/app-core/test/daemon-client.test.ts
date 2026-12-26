@@ -1254,8 +1254,8 @@ describe('DaemonKimiWebApi session media', () => {
       envelope({
         prompt_id: 'prompt-1',
         user_message_id: 'message-1',
-        status: 'running',
         accepted_as: 'turn',
+        submitted: true,
         content: [],
         created_at: '2026-01-01T00:00:00.000Z',
       }),
@@ -1279,8 +1279,8 @@ describe('DaemonKimiWebApi session media', () => {
     vi.mocked(fetch).mockResolvedValue(envelope({
       prompt_id: 'prompt-1',
       user_message_id: 'message-1',
-      status: 'running',
       accepted_as: 'steer',
+      submitted: true,
       content: [],
       created_at: '2026-01-01T00:00:00.000Z',
     }));
@@ -1533,6 +1533,7 @@ const BACKGROUND_READS: Array<{
 }> = [
   { name: 'warnings', call: (api, options) => api.getSessionWarnings('sess/1', options), data: { warnings: [] }, path: '/sessions/sess%2F1/warnings' },
   { name: 'client config', call: (api, options) => api.getClientConfig('model_switch_confirm', options), data: { name: 'model_switch_confirm', config: null }, path: '/client-configs/model_switch_confirm' },
+  { name: 'resource config item', call: (api, options) => api.getResourceConfigItem('desktop_announcement', '1.7.1', options), data: { name: 'desktop_announcement', item: null }, path: '/resource-configs/desktop_announcement?client_version=1.7.1' },
   { name: 'skills', call: (api, options) => api.listSkills('sess/1', options), data: { skills: [] }, path: '/sessions/sess%2F1/skills' },
   { name: 'workspace skills', call: (api, options) => api.listSkillsForWorkspace('ws/1', options), data: { skills: [] }, path: '/workspaces/ws%2F1/skills' },
   { name: 'workspace trust', call: (api, options) => api.getWorkspaceTrust('ws/1', options), data: { trusted: true }, path: '/workspaces/ws%2F1/trust' },
@@ -1582,7 +1583,7 @@ describe('DaemonKimiWebApi background admission', () => {
     vi.mocked(fetch).mockImplementation(async (url) => {
       const path = new URL(url instanceof Request ? url.url : url).pathname;
       if (path.endsWith('/turns')) return envelope({ agent_id: 'main', turns: [], has_more: false });
-      if (path.includes('/prompts/')) return envelope({ prompt_id: 'p1', user_message_id: 'm1', status: 'running', accepted_as: 'turn' });
+      if (path.includes('/prompts/')) return envelope({ prompt_id: 'p1', user_message_id: 'm1', accepted_as: 'turn', submitted: true });
       if (path.includes('/interactions/')) return envelope({ outcome: 'approved', ended_at: 'now' });
       return envelope({ cancelled: true });
     });

@@ -4,10 +4,12 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { partialEvidence } from './test-infra/shard-progress.mjs';
+import { journeyCatalog, previousCatalog, withHistoricalCatalog } from './test-infra/journey-history.mjs';
 import { readCaseCatalog } from './e2e-catalog.mjs';
-import { loadFeatureMap } from './e2e-feature-coverage.mjs';
-import { commitsBetween, recentRuns } from './main-history.mjs';
-import { crossNight, downloadHistory, EARLIER_NIGHTS, ghDownload, markText, MOST_NIGHTS, nightIndex, nightRecord, resultPart } from './nightly-history.mjs';
+import { COVERAGE_NIGHTS, loadRunMap } from './e2e-feature-coverage.mjs';
+import { commitsBetween, newestMainArtifactRun, recentRuns } from './main-history.mjs';
+import { crossNight, downloadHistory, EARLIER_NIGHTS, ghDownload, markText, MOST_NIGHTS, nightIndex, nightRecord, resultPart, validCase } from './nightly-history.mjs';
 import { PERF_JOB, readMetricDocuments, REPEAT_JOB, scorecard, scorecardMarkdown } from './nightly-scorecard.mjs';
 
 const MOST_CASES = 15;
@@ -25,7 +27,7 @@ const RUN_ID = /^\d+$/;
 
 const CONCLUSIONS = { failure: '失败', cancelled: '被取消', timed_out: '超时', action_required: '等人批准', neutral: '结果不明' };
 
-const CASE_STATUSES = { failed: '', timedOut: '（超时）', interrupted: '（被中断）' };
+export const CASE_STATUSES = { failed: '', timedOut: '（超时）', interrupted: '（被中断）' };
 
 const VERDICTS = ['每次都复现', '时有时无', '复跑都通过', '没有复跑'];
 export const UNIT_JOBS = ['Windows unit tests', 'macOS unit tests', 'Linux unit tests on the latest LTS Node'];
@@ -79,7 +81,8 @@ function resultsIn(path, name) {
     return { unreadable: `${name}：${error.message}` };
   }
   const shaped = typeof parsed?.platform === 'string' && Array.isArray(parsed.errors) && Array.isArray(parsed.failures) && (parsed.shard === null || typeof parsed.shard?.total === 'number');
-  if (!shaped) return { unreadable: `${name}：不是 run-summary 写出的结果格式` };
+  if (!shaped || (parsed.cases !== undefined && (!Array.isArray(parsed.cases) || !parsed.cases.every(validCase)))
+      || parsed.failures.some(failure => typeof failure?.title !== 'string')) return { unreadable: `${name}：不是 run-summary 写出的结果格式` };
   const [folder, ...inside] = name.split(/[\\/]/);
   return inside.length === 0 ? parsed : { ...parsed, source: folder };
 }
@@ -91,7 +94,7 @@ function placeOf(result, label) {
   return `${node === undefined ? `${platform} ` : `${platform}（${node}）`}· ${label}${shard}`;
 }
 
-function shortened(text) {
+export function shortened(text) {
   const line = text.replaceAll(/\s+/g, ' ').trim();
   return line.length > LONGEST_NOTE ? `${line.slice(0, LONGEST_NOTE)}…` : line;
 }
@@ -178,21 +181,22 @@ function lark(text) {
   return { tag: 'div', text: { tag: 'lark_md', content: text } };
 }
 
-function heading(text) {
+export function heading(text) {
   return lark(`**${text}**`);
 }
 
-function plain(lines) {
+export function plain(lines) {
   return { tag: 'div', text: { tag: 'plain_text', content: lines.join('\n') } };
 }
 
-function button(text, url, type = 'default') {
+export function button(text, url, type = 'default') {
   return { tag: 'button', type, text: { tag: 'plain_text', content: text }, url };
 }
 
-function commitLine({ sha, subject }) {
+function commitLine({ sha, subject, by }) {
   const pull = PULL_REQUEST.exec(subject);
-  return pull === null ? `· ${sha.slice(0, 9)} ${shortened(subject)}` : `· #${pull[2]} ${shortened(pull[1])}`;
+  const line = pull === null ? `· ${sha.slice(0, 9)} ${shortened(subject)}` : `· #${pull[2]} ${shortened(pull[1])}`;
+  return by === undefined ? line : `${line}（${by}）`;
 }
 
 function runLink(base) {
@@ -214,7 +218,7 @@ function candidateLines(run, { jobs, base, status, total, commits }, listed) {
   return lines.length === 0 ? [since] : [since, plain(lines)];
 }
 
-function candidateSection(run, candidates, inPart) {
+export function candidateSection(run, candidates, inPart) {
   const title = heading('上次通过以来的提交');
   if (candidates.error !== undefined) return [title, plain([`没能读到候选提交：${shortened(candidates.error)}`])];
   const groups = candidates.groups.map(group => ({ ...group, jobs: group.jobs.filter(inPart) })).filter(group => group.jobs.length > 0);
@@ -227,7 +231,7 @@ export function triageUser(value) {
   return value;
 }
 
-function triageRequest(user, url) {
+export function triageRequest(user, url) {
   return {
     tag: 'div',
     text: {
@@ -322,17 +326,24 @@ export async function send({ webhook, secret, card, now = Date.now, fetchImpl = 
 }
 
 export function githubClient({ token, repo, apiUrl = 'https://api.github.com', fetchImpl = fetch }) {
-  async function get(path) {
-    const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' };
-    const response = await fetchImpl(`${apiUrl}/${path}`, { headers });
+  const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' };
+  async function get(path, text = false) {
+    const response = await fetchImpl(`${apiUrl}/${path}`, { headers, ...(text && { signal: AbortSignal.timeout(15000) }) });
     if (!response.ok) throw new Error(`GET ${path} failed with HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
-    return response.json();
+    return text ? response.text() : response.json();
   }
   return {
+    jobLog: id => get(`repos/${repo}/actions/jobs/${id}/logs`, true),
     run: runId => get(`repos/${repo}/actions/runs/${runId}`),
     jobs: async (runId, attempt) => (await get(`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`)).jobs,
     recentRuns: options => recentRuns({ get, repo, ...options }),
     commitsBetween: (base, head) => commitsBetween({ get, repo, base, head }),
+    newestMainArtifactRun: name => newestMainArtifactRun({ get, repo, name }),
+    rerunFailedJobs: async runId => {
+      const path = `repos/${repo}/actions/runs/${runId}/rerun-failed-jobs`;
+      const response = await fetchImpl(`${apiUrl}/${path}`, { method: 'POST', headers });
+      if (!response.ok) throw new Error(`POST ${path} failed with HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    },
   };
 }
 
@@ -386,18 +397,37 @@ async function earlierNights(loadHistory, run) {
   }
 }
 
-export async function notify({ runId, runUrl, resultsDir, resultsDownloadFailed = false, triage, rehearsal = false, github, post, loadHistory = async () => ({ history: [], problems: [] }), metrics = { documents: [], problems: [] }, featureMap, catalog, write = () => {} }) {
+export async function interruptedShards({ jobs, github, catalog, run }) {
+  const cancelled = jobs.filter(job => ['cancelled', 'timed_out'].includes(job.conclusion)
+    && /^(?:(?:Windows|macOS) )?(?:tui|acp|web|desktop|repeat cases three times)\b/i.test(job.name));
+  return Promise.all(cancelled.map(async job => {
+    const info = { job: job.name, jobId: job.id, complete: false };
+    try {
+      if (!catalog || !github.jobLog || !Number.isSafeInteger(job.id)) return info;
+      const log = await github.jobLog(job.id);
+      return { ...info, ...partialEvidence(log, catalog, run, job.name) };
+    } catch {
+      return info;
+    }
+  }));
+}
+
+export async function notify({ runId, runUrl, resultsDir, resultsDownloadFailed = false, triage, rehearsal = false, github, post, loadHistory = async () => ({ history: [], problems: [] }), metrics = { documents: [], problems: [] }, featureMap, mapForRun, catalog, write = () => {} }) {
   let card;
   try {
     const run = await github.run(runId);
     const jobs = await github.jobs(runId, run.run_attempt);
     const results = [...readResults(resultsDir), ...(resultsDownloadFailed ? [{ unreadable: '下载 e2e-results-* artifact 失败' }] : [])];
     const record = nightRecord({ run, jobs, results });
+    const partial = await interruptedShards({ jobs, github, catalog, run });
+    if (partial.length) record.interruptedShards = partial;
     const { history, problems } = await earlierNights(loadHistory, run);
-    const scores = scorecard({ record, history, metricDocuments: metrics.documents, problems: [...metrics.problems, ...problems], featureMap, catalog });
+    const map = mapForRun ? mapForRun(run.head_sha) : featureMap;
+    const scores = scorecard({ record, history, metricDocuments: metrics.documents, problems: [...metrics.problems, ...problems], featureMap: map, catalog });
     if (scores.execution) record.execution = scores.execution;
+    if (catalog?.commit === record.run.sha && catalog?.reports?.length) record.journeyCatalog = journeyCatalog(catalog);
     write({ record, scorecard: scores });
-    if (!somethingFailed(jobs, results)) return scores.execution?.complete === false ? 'incomplete' : 'passed';
+    if (!somethingFailed(jobs, results)) return scores.execution?.complete === false || scores.repeatExecution?.problems.length ? 'incomplete' : 'passed';
     card = failureCard({ run, jobs, results, triage, rehearsal, candidates: await candidatesFor(github, run, jobs), history, scorecardLine: scores.headline });
   } catch (error) {
     await post(unknownOutcomeCard({ runUrl, reason: error.message, triage, rehearsal }));
@@ -458,7 +488,10 @@ async function main() {
     if (historyDir === undefined) return { history: [], problems: [] };
     const { nights, problems } = await downloadHistory({ github, run, dir: historyDir, download: ghDownload(settings.GITHUB_REPOSITORY) });
     console.log(`Read the records of ${nights.filter(night => night.missing !== true).length} of the last ${nights.length} nightly runs.`);
-    return { history: nights, problems };
+    const load = id => previousCatalog(settings.GITHUB_REPOSITORY, historyDir, id);
+    let remaining = COVERAGE_NIGHTS - 1;
+    const history = nights.map(night => night.missing || remaining-- <= 0 ? night : withHistoricalCatalog(night, load));
+    return { history, problems };
   };
   const read = values['metrics-dir'] === undefined ? { documents: [], problems: [] } : readMetricDocuments(values['metrics-dir']);
   const metrics = values['metrics-download-failed'] ? { ...read, problems: [...read.problems, '下载 nightly-metrics-* artifact 失败'] } : read;
@@ -475,7 +508,7 @@ async function main() {
     if (summary !== undefined && summary !== '') appendFileSync(summary, scorecardMarkdown(card));
     console.log(card.headline);
   };
-  const outcome = await notify({ runId: settings.GITHUB_RUN_ID, runUrl, resultsDir: settings['--results-dir'], resultsDownloadFailed, triage, rehearsal, github, post, loadHistory, metrics, featureMap: loadFeatureMap(), catalog: readCaseCatalog(values['case-catalog']), write });
+  const outcome = await notify({ runId: settings.GITHUB_RUN_ID, runUrl, resultsDir: settings['--results-dir'], resultsDownloadFailed, triage, rehearsal, github, post, loadHistory, metrics, mapForRun: loadRunMap, catalog: readCaseCatalog(values['case-catalog']), write });
   if (outcome === 'incomplete') console.warn('::warning::Incomplete E2E evidence. See the run summary for missing reports and cases.');
   else if (outcome === 'passed') console.log(`Every job of run ${settings.GITHUB_RUN_ID} passed; nothing was sent to Feishu.`);
   else console.log(dryRun ? 'Printed the Feishu card above instead of sending it (--dry-run).' : 'Posted the failed jobs and cases to Feishu.');

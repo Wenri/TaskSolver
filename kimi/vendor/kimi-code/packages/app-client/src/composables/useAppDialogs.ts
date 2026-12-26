@@ -4,6 +4,7 @@ import type { PromptEnvelope } from '../client';
 import { registerArchivedSettingsOpener, registerModelPickerOpener } from '../contracts';
 import { workspacesStore } from '../stores/workspaces';
 import { useIsMobile } from './useIsMobile';
+import { useWorkspaceViews } from './useWorkspaceViews';
 import { registerWorktreeSettingsOpener } from './useWorktreeManageDialogs';
 import { openDialogCount } from '@moonshot-ai/app-ui';
 import { resolveUpgradeRegion } from '@moonshot-ai/app-core/lib';
@@ -30,13 +31,23 @@ const showMobileSwitcher = ref(false);
 const showMobileSettings = ref(false);
 const showLogin = ref(false);
 const showAddWorkspace = ref(false);
-const showStatusPanel = ref(false);
 const showSettings = ref(false);
 const authRequired = ref(false);
 
 export type SettingsHighlightKey = 'running-send-mode';
 
-const settingsInitialTab = ref<'providers' | 'archived' | 'agent' | 'hosts' | 'worktrees' | undefined>(undefined);
+const settingsInitialTab = ref<
+  | 'account'
+  | 'general'
+  | 'providers'
+  | 'archived'
+  | 'agent'
+  | 'hosts'
+  | 'worktrees'
+  | 'shortcuts'
+  | 'lab'
+  | undefined
+>(undefined);
 const mobileSettingsInitialTab = ref<'providers' | undefined>(undefined);
 const settingsHighlightKey = ref<SettingsHighlightKey | undefined>(undefined);
 const configSaving = ref(false);
@@ -65,7 +76,6 @@ const anyOverlayOpen = computed<boolean>(
     openDialogCount.value > 0 ||
     showLogin.value ||
     showAddWorkspace.value ||
-    showStatusPanel.value ||
     showSettings.value ||
     showOnboarding.value ||
     showMobileSwitcher.value ||
@@ -155,6 +165,7 @@ export function openHostSettings(hostId?: string, options?: { addIfEmpty?: boole
 
 export function useAppDialogs(dialogDeps?: AppDialogsDeps) {
   const client = useKimiWebClient();
+  const { activeWorkspaceId } = useWorkspaceViews();
   const isMobile = useIsMobile();
   if (!stateInitialized) {
     stateInitialized = true;
@@ -250,16 +261,16 @@ export function useAppDialogs(dialogDeps?: AppDialogsDeps) {
     showAddWorkspace.value = false;
     const pending = pendingWorkspaceSubmit.value;
     pendingWorkspaceSubmit.value = null;
-    const wsId = client.activeWorkspaceId.value;
+    const wsId = activeWorkspaceId.value;
     if (pending && wsId) {
       await client.ensureWorkspaceTrust(wsId, { background: false });
-      if (client.activeSessionId.value || client.activeWorkspaceId.value !== wsId || client.activeWorkspaceTrust.value !== true) {
+      if (client.activeSessionId.value || activeWorkspaceId.value !== wsId || client.activeWorkspaceTrust.value !== true) {
         deps?.restorePendingComposer(pending);
         return true;
       }
       deps?.beforePendingPromptSend?.(pending);
       const started = await client.startSessionAndSendPrompt(wsId, pending.prompt);
-      if (started.promptRejected || (started.sessionId === null && started.concurrent !== true)) {
+      if (started.promptRejected || started.promptStopped === true || (started.sessionId === null && started.concurrent !== true)) {
         deps?.restorePendingComposer(pending, started.sessionId ?? undefined);
       }
     }
@@ -295,7 +306,6 @@ export function useAppDialogs(dialogDeps?: AppDialogsDeps) {
     showMobileSettings,
     showLogin,
     showAddWorkspace,
-    showStatusPanel,
     showSettings,
     authRequired,
     showServerAuth,
