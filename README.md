@@ -28,7 +28,7 @@ dependencies:
 
 | CLI | Pinned version | Integration and build notes |
 | --- | --- | --- |
-| Antigravity (`agy`) | **1.6.6** | [BuildID-matched shim and symbol map](antigravity/README.md) |
+| Antigravity (`agy`) | **1.6.7** | [BuildID-matched shim and symbol map](antigravity/README.md) |
 | Codex | **0.180.0** (`rust-v0.180.0`) | [Rust source capture and session-store compatibility](codex/README.md) |
 | Kimi Code | **2.11.1** (`@moonshot-ai/kimi-code@2.11.1`) | [Node bundle and native addon](kimi/README.md) |
 | Claude Code | **2.1.337**, with Agent SDK **0.2.190** | [Vendored Python SDK and checksum-verified executable](claude/README.md) |
