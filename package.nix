@@ -9,6 +9,8 @@
 # (nix-configs passes its recipes):
 #   agyArchive        the pinned agy release tarball
 #   claudeExecutable  the pinned official `claude` executable
+#   codexExecutable   an already-built wirecap-linked `codex` ELF (skips
+#                     tasksolver-codex altogether when supplied)
 #   codexBase         a Codex build of the vendored version to layer the
 #                     wirecap link on (default: upstream's codex-rs/default.nix
 #                     with the rusty_v8 assets below)
@@ -53,6 +55,7 @@
   patchnar,
   agyArchive ? null,
   claudeExecutable ? null,
+  codexExecutable ? null,
   codexBase ? null,
 }:
 let
@@ -191,6 +194,7 @@ let
     postFixup = "";
     postInstallCheck = "";
   });
+  codexExecutable' = if codexExecutable != null then codexExecutable else "${codex}/bin/codex";
 
   # The cleaned Bun runs during staging (bytecode caches) before its hash is
   # taken: give it the store's loader first.
@@ -358,7 +362,7 @@ let
       tar -xzf ${agyArchive'} -C antigravity/build antigravity
       echo "${agyPin.sha512}  antigravity/build/antigravity" | sha512sum -c
       mv antigravity/build/antigravity antigravity/build/antigravity-${agyPin.archive_sha512}.raw
-      install -Dm755 ${codex}/bin/codex codex/vendor/codex-rs/target/release/codex
+      install -Dm755 ${codexExecutable'} codex/vendor/codex-rs/target/release/codex
     '';
 
     # libagy.so's build-id is bound to symbols.json, and the natives' rpaths
@@ -383,6 +387,7 @@ let
         ;
       agyArchive = agyArchive';
       claudeExecutable = claudeExecutable';
+      codexExecutable = codexExecutable';
       # `tasksolver` (the terminal screens) and `tasksolver-python`, from an
       # environment of their own.
       launcher = callPackage ./nix/launcher.nix { inherit python tasksolver; };

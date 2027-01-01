@@ -52,6 +52,7 @@ export interface LLMRequestTrace {
 export interface ResolvedRequestContext {
   readonly model: RequestModel;
   readonly modelAlias: string;
+  readonly providerName?: string;
   readonly thinkingEffort: ThinkingEffort;
   readonly systemPrompt: string;
   readonly tools?: readonly Tool[];
@@ -159,6 +160,7 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
     const context: ResolvedRequestContext = {
       model: requestModelOf(request),
       modelAlias,
+      providerName: request.attributes?.providerName,
       thinkingEffort: request.model.thinking?.effort ?? 'off',
       systemPrompt: request.profile?.systemPrompt ?? '',
       tools: request.profile?.tools === undefined ? undefined : [...request.profile.tools],
@@ -181,10 +183,14 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
   }
 
   noteModel(request: ResolvedRequestContext): void {
-    const { source, model } = request;
+    const { source, model, providerName } = request;
     if (source.type !== 'turn' || source.step === undefined) return;
     this.attribution.noteModel(this.scopeContext.agentId, source.turnId, source.step, {
-      model: model.spec.name, provider: model.protocol, isKfc: isManagedKimiCodeBaseUrl(model.endpoint.baseUrl),
+      model: model.spec.name,
+      provider: model.protocol,
+      isKfc: isManagedKimiCodeBaseUrl(model.endpoint.baseUrl),
+      providerName,
+      thinkingEffort: request.thinkingEffort,
     });
   }
 
@@ -270,15 +276,19 @@ export class AgentLoopRequestObserver implements LoopLlmRunObserver {
     if (event.type === 'llm.delta.response_header') return;
     if (event.type !== 'llm.retry') return;
     if (event.reason === 'backoff') {
-      if (infiniteRetry) {
-        this.log.warn('llm request failed; retrying indefinitely (KIMI_CODE_INFINITE_RETRY)', {
+      this.log.warn(
+        infiniteRetry
+          ? 'llm request failed; retrying indefinitely (KIMI_CODE_INFINITE_RETRY)'
+          : 'llm request failed; retrying',
+        {
           model: request.model.spec.name,
           ...request.logFields,
           attempt: event.failedAttempt,
+          ...(infiniteRetry ? {} : { maxAttempts: event.maxAttempts }),
           delayMs: event.delayMs,
           ...retryErrorFields(event.error),
-        });
-      }
+        },
+      );
       return;
     }
     if (event.reason !== 'recovery') return;
@@ -630,7 +640,7 @@ export class AgentRequestObservation implements LoopLlmRunObservation {
 
   event(event: LlmRunEvent): void {
     this.observer.reportEvent(this, event, this.infiniteRetry);
-    wiretapEmitRunEvent(event, this.context.model.spec.name);
+    wiretapEmitRunEvent(event, this.context);
   }
 
   settle(outcome: LlmOutcome, signal: AbortSignal): void {

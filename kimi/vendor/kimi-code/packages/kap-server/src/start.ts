@@ -1,9 +1,5 @@
 import {
   bootstrap,
-  drainQueryStoreDisposals,
-  drainSessionMetadataWrites,
-  drainSessionIndexMirror,
-  drainLogCloses,
   ConfigWarning,
   CapabilityChanged,
   IAppendLogStore,
@@ -11,13 +7,13 @@ import {
   IEventService,
   IFeatureManager,
   IFlagService,
-  IMcpOAuthService,
+  ILogService,
   IProviderDiscoveryService,
   ISessionIndex,
-  ISessionIndexMirror,
   ISessionManager,
   ICapabilityService,
   IPluginService,
+  IPluginUiGovernanceService,
   IEnvironmentService,
   IProjectService,
   IAgentLifecycleService,
@@ -27,12 +23,15 @@ import {
   NOTIFY_USER_UI_CAPABILITY,
   PluginChanged,
   logSeed,
+  prepareAppShutdown,
   resolveConfigPath,
   resolveKimiHome,
   resolveLoggingConfig,
+  shutdownApp,
   type Scope,
   type ScopeSeed,
   type ClientKind,
+  type ExperimentalSurface,
 } from '@moonshot-ai/agent-core-v2';
 import {
   createKimiDefaultHeaders,
@@ -40,6 +39,7 @@ import {
   type KimiHostIdentity,
 } from '@moonshot-ai/kimi-code-account';
 import type { ServiceClassRecipe } from '@moonshot-ai/agent-core-v2/_base/di/fiber';
+import { EngineMemory } from '@moonshot-ai/agent-core-v2/app/diagnostics/engineMemory';
 import { RemoteEnvironmentProviderFactory } from '@moonshot-ai/agent-core-v2/remote';
 import { createAsyncApiDocument } from './protocol/asyncapi';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -47,11 +47,14 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { installErrorHandler } from './error-handler';
 import { trackHttpConnections } from './httpConnections';
 import { createInstanceRegistry, type InstanceRegistration } from './instanceRegistry';
+import { documentRouteSchema } from './middleware/defineRoute';
 import { transformAsyncApiDocument, transformOpenApiDocument } from './openapi/transforms';
 import { registerRequestLogging } from './requestLogging';
 import { resolveRequestId } from './request-id';
+import { createPluginAssetToken } from './routes/pluginAssets';
 import { registerApiV1Routes } from './routes/registerApiV1Routes';
 import { assertWebAssets, registerWebAssetRoutes } from './routes/webAssets';
+import { PluginMcpDirectCaller } from './services/plugins/pluginMcpCaller';
 import {
   createServerLogger,
   type ServerLogger,
@@ -92,6 +95,7 @@ import { ModelCatalogRefreshScheduler } from './services/modelCatalog/modelCatal
 import { HostBridgeManager, hostSnapshots } from './services/hosts/hostBridgeManager';
 import { matchHostProxyPath, proxyHostWebSocket, registerHostProxyRoutes } from './services/hosts/hostProxy';
 import { DEFAULT_MANAGED_IDLE_EXIT_MS, ManagedIdleExit } from './services/managedIdleExit';
+import { EngineMemorySampler } from './services/engineMemorySampler';
 import { SessionIdleReaper, closeIdleSessions, resolveSessionIdleReclaimMs } from './services/sessionIdleReaper';
 import { heldPromptDispatcher } from './routes/heldPromptDispatcher';
 import { SessionWorktreeService } from './services/worktrees/sessionWorktreeService';
@@ -138,6 +142,7 @@ export interface ServerStartOptions {
   readonly seeds?: ScopeSeed;
   readonly features?: readonly ServiceClassRecipe[];
   readonly hostIdentity: ServerHostIdentity;
+  readonly surface?: ExperimentalSurface;
   readonly clientKind?: ClientKind;
   readonly skillDirs?: readonly string[];
   readonly webAssetsDir?: string;
@@ -245,7 +250,8 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
         displayName: opts.hostIdentity.displayName,
         replyRendering: opts.hostIdentity.replyRendering,
         uiCapabilities: [NOTIFY_USER_UI_CAPABILITY],
-        surface: opts.hostIdentity.platform === 'kimi_code_desktop' ? 'desktop' : 'web',
+        surface:
+          opts.surface ?? (opts.hostIdentity.platform === 'kimi_code_desktop' ? 'desktop' : 'web'),
         experimentalProfile,
         clientKind: opts.clientKind,
       },
@@ -403,13 +409,15 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
 
   let rpcServer: { close(): Promise<void> } | undefined;
   let remoteEnvironmentProvider: { dispose(): Promise<void> } | undefined;
-  const sessionIndexMirror = core.accessor.get(ISessionIndexMirror);
-  const mcpOAuth = core.accessor.get(IMcpOAuthService);
+  prepareAppShutdown(core);
   const appendLogStore = core.accessor.get(IAppendLogStore);
+  let memorySampler: EngineMemorySampler | undefined;
 
   const close = async (): Promise<void> => {
+    memorySampler?.dispose();
     await rpcServer?.close();
     configChangedPublisher.close();
+    await pluginMcpCaller.close();
     await remoteControlManager.close();
     await worktrees.close();
     await app.close();
@@ -417,6 +425,7 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
     sessionRating.dispose();
     configWarningSubscription.dispose();
     pluginChangeSubscription.dispose();
+    pluginGovernanceSubscription.dispose();
     capabilityInstallSubscription.dispose();
     authFailureLimiter?.dispose();
     modelCatalogRefreshScheduler.dispose();
@@ -436,18 +445,12 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
       );
     }
     try {
-      await drainSessionMetadataWrites();
-      await sessionIndexMirror.drain();
-      await mcpOAuth.shutdown();
-      legacyAcpBindingSubscription?.dispose();
-      await remoteEnvironmentProvider?.dispose();
-      core.dispose();
-      await core.instantiation.disposeAsync();
-      await appendLogStore.drainRetirements();
-      await drainSessionIndexMirror();
-      await drainQueryStoreDisposals();
-      await drainSessionMetadataWrites();
-      await drainLogCloses();
+      await shutdownApp(core, {
+        beforeDispose: async () => {
+          legacyAcpBindingSubscription?.dispose();
+          await remoteEnvironmentProvider?.dispose();
+        },
+      });
     } finally {
       try {
         await registration.release();
@@ -513,10 +516,17 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
   });
   const configChangedPublisher = startConfigChangedPublisher(core);
 
+  const pluginAssetToken = createPluginAssetToken();
+  const pluginMcpCaller = new PluginMcpDirectCaller(core);
   const pluginService = core.accessor.get(IPluginService);
   const pluginChangeSubscription = pluginService.onDidReload(() => {
     core.accessor.get(IEventService).publish(new PluginChanged({ payload: {} }));
   });
+  const pluginGovernanceSubscription = core.accessor
+    .get(IPluginUiGovernanceService)
+    .onDidChange(() => {
+      core.accessor.get(IEventService).publish(new PluginChanged({ payload: {} }));
+    });
   const capabilityService = core.accessor.get(ICapabilityService);
   const capabilityInstallSubscription = capabilityService.onDidChangeInstall((change) => {
     core.accessor.get(IEventService).publish(
@@ -555,6 +565,10 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
           { name: 'remote-control', description: 'Remote Control tunnel' },
         ],
       },
+      transform: ({ schema, url }) => ({
+        schema: schema === undefined ? schema : documentRouteSchema(schema as Record<string, unknown>),
+        url,
+      }),
       transformObject: (documentObject) => {
         if (!('openapiObject' in documentObject)) {
           return documentObject.swaggerObject;
@@ -699,6 +713,8 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
       managedHost: opts.managedBy === 'ensure-daemon',
       webTitle: opts.webTitle,
       feedbackProxy: opts.feedbackProxy,
+      pluginAssetToken,
+      pluginMcpCaller,
     });
 
     registerHostProxyRoutes(app, hostBridges, opts.clientKind);
@@ -749,6 +765,20 @@ export async function startServer(opts: ServerStartOptions): Promise<RunningServ
   });
   sessionIdleReaper.start();
   managedIdleExit?.start();
+  const engineLog = core.accessor.get(ILogService);
+  if (engineLog.level === 'info' || engineLog.level === 'debug') {
+    try {
+      memorySampler = new EngineMemorySampler({
+        source: new EngineMemory(sessionManager),
+        append: () => appendLogStore.memoryStats?.(),
+        log: engineLog,
+      });
+      memorySampler.start();
+    } catch {
+      memorySampler?.dispose();
+      engineLog.warn('engine memory sampling unavailable');
+    }
+  }
 
   process.on('unhandledRejection', onUnhandledRejection);
   process.on('uncaughtException', onUncaughtException);

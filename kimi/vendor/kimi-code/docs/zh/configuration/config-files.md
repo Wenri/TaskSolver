@@ -18,7 +18,7 @@ TOML 字段名一律用下划线（snake_case），如 `default_model`、`max_co
 
 ### 某一段写错时
 
-某一段校验不通过时（例如 `[permission]` 下的 `rules` 写成了字符串，而不是规则列表），Kimi Code 会忽略这一段现在写的内容，照常运行。这时生效的是哪套值，取决于这一段是什么时候写错的：启动时就已经写错的，这一段用默认值；运行中把原本合法的一段改错的，继续沿用这一段上一次合法的内容，直到你改好文件。重启之后，仍然写错的段会改用默认值。同时给出一条警告，写明是哪一段、哪个键出错，例如 `Ignored invalid config section [permission]: rules[0]: Invalid input: expected object, received string`。终端界面在启动时、以及运行中把文件改错时，把警告显示在对话里；桌面端和 Web 界面显示一条提示，直到你手动关掉。
+某一段校验不通过时（例如 `[permission]` 下的 `rules` 写成了字符串，而不是规则列表），Kimi Code 会忽略这一段现在写的内容，照常运行。这时生效的是哪套值，取决于这一段是什么时候写错的：启动时就已经写错的，这一段用默认值；运行中把原本合法的一段改错的，继续沿用这一段上一次合法的内容，直到你改好文件。重启之后，仍然写错的段会改用默认值。同时给出一条警告，写明是哪一段、哪个键出错，例如 `Ignored invalid config section [permission]: rules[0]: Invalid input: expected object, received string`。终端界面在启动时、以及运行中把文件改错时，把警告显示在对话里；桌面端和 Web 界面显示一条提示，直到你手动关掉；使用 `kimi acp` 时，编辑器在每个会话里显示。
 
 ## 完整示例
 
@@ -115,6 +115,7 @@ timeout = 5
 | [`thinking`](#thinking) | `table` | — | Thinking 模式默认参数 |
 | [`loop_control`](#loop-control) | `table` | — | Agent 循环控制参数 |
 | [`auto_review`](#auto-review) | `table` | — | "Ask When Needed" 和 "Never Ask" 模式下的实验性 LLM 复核 |
+| [`prompt_prediction`](#prompt-prediction) | `table` | `{ enabled: true }`（仅 TUI / Web / 桌面端默认开启） | 下一条提示词预测（空输入框中的占位建议） |
 | [`task`](#task) | `table` | — | 后台任务与 Tower Agent 运行参数；`background` 为 legacy 配置节名称 |
 | [`tools`](#tools) | `table` | — | 全局工具开关 |
 | [`skills`](#skills) | `table` | — | 按名称或路径禁用 Skill |
@@ -193,6 +194,7 @@ registry = "llm-corp-example-com"
 | `support_efforts` | `array<string>` | 否 | 模型接受的 Thinking 档位；解析时配置值不受支持会回落到模型的 `default_effort` 并同步给 UI；选列表外的值会报错，managed 刷新会改写（固定请用 overrides） |
 | `default_effort` | `string` | 否 | 模型的默认 Thinking 档位；managed/open-platform 刷新可能改写，固定请用 [模型覆盖项](#模型覆盖项) |
 | `off_effort` | `string` | 否 | 关闭 Thinking 时在线上传输的 effort 编码（如 xai grok 的 `none`）；对默认就会推理的模型，这是真正关闭推理的唯一方式 |
+| `fold` | `boolean` | 否 | 为 `true` 时在模型选择器中收进「更多模型」入口，仍可在搜索中找到；默认 `false`，managed 刷新会改写 |
 | `upgrade` | `object` | 否 | 自定义 registry 的模型升级声明（`model`、`migration_markdown` 和可选 `retirement_at`）；managed 刷新会改写 |
 | `base_url` | `string` | 否 | 模型级端点覆盖（catalog 导入网关模型时写入）；解析时优先于供应商的 `base_url`，仅与 `protocol` 配合时生效 |
 | `display_name` | `string` | 否 | UI 中显示的名称，未设时回退到 `model` |
@@ -417,6 +419,8 @@ Anthropic 官方 SDK 会拒绝预计生成时间超过 10 分钟的非流式请�
 | `effort` | `string` | — | 复核请求的 Thinking 档位，必须是复核模型支持的档位，否则报配置错误 |
 | `timeout_ms` | `integer` | `30000` | 复核截止时间（毫秒），范围 `1000` 到 `120000` |
 
+未命中显式权限规则时，[受信的只读 MCP 工具](../customization/mcp.md#信任工具的只读声明)会跳过模型复核。桌面端内置浏览器查询设备预设、浏览器和标签页状态，以及获取页面文本、元素和截图时也会跳过复核。导航、点击、输入、上传、查询浏览历史和下载记录仍会复核。
+
 只复核 `Bash` 和 MCP 工具调用中、未被显式规则放行且静态分析无法确认安全的调用（包括未命中规则的危险命令和普通写命令）；`Edit`、`Write` 等其他内置工具不参与复核，沿用当前权限模式的静态结果。你配置的 `allow` 规则、本会话已批准的调用、组织受管策略（managed policy）中的 `allow` 规则，以及静态可确认只读的 `Bash` 命令会直接放行，不再触发内置护栏或复核。组织受管策略中的 `ask` 规则始终直接请你确认，不交给复核模型；你显式配置的 `ask` 规则在 "Ask When Needed" 模式下同样直接请你确认（即使命中危险命令），在 "Never Ask" 模式下则交给复核模型审查。复核结果为 `allow` 时直接执行；为 `deny` 时在 "Ask When Needed" 和 "Never Ask" 模式下均直接拒绝执行并返回错误，交由主 Agent 继续处理；为 `escalate`（用户指令范围有歧义或动作影响难以单凭上下文定性）、配置或鉴权错误，或复核模型被[受管策略](./managed-policy.md)禁止时，"Ask When Needed" 模式转人工确认，"Never Ask" 模式不执行工具并返回错误，引导主 Agent 优先改用更收敛的安全做法或在回复中向你确认。如果复核超时，Kimi Code 会静默回退到各模式原有的审批规则（例如 `kimi -p` 按原有规则直接放行）；如果因限流、服务异常、返回格式非法或请求超出模型窗口而暂时不可用，则会提示警告并回退到各模式原有的审批规则。
 
 复核模型的系统提示词会包含当前组织受管指令；复核模型还会收到当前工作目录、当前的 AGENTS.md 快照、压缩后仍在上下文里的用户和父级指令（每条用户指令附带它所回复的上一条 Agent 回复，最多取末尾 2000 个字符）、压缩摘要（仅用于保留显式边界，不作为放行授权）、已完成的历史工具调用（含用户人工批准标记；`Edit` 调用的 `old_string` 最多取前 3000 个字符，`new_string` 完整保留），以及待审工具的完整参数与目标目录的 Git 工作树状态（仅探测工作区和已批准附加目录内的路径）。工具输出文本和媒体不会发送。请求超出模型窗口时，这次复核失败。
@@ -427,6 +431,19 @@ Anthropic 官方 SDK 会拒绝预计生成时间超过 10 分钟的非流式请�
 [auto_review]
 model = "kimi-code/kimi-for-coding-highspeed"
 timeout_ms = 30000
+```
+
+## `prompt_prediction`
+
+`prompt_prediction` 控制主 Agent 正常完成轮次后的下一条提示词预测（显示为空输入框的占位建议），仅在 TUI、桌面端和 Web UI 中默认开启。通过 ACP（`kimi acp`）或在 VS Code 扩展中使用时，由于客户端尚未展示预测建议，默认不发起预测；如需开启，可显式设置 `enabled = true`。TUI 中按 `Tab` 或 `→` 填入建议；桌面端和 Web UI 也可以在 **设置 > 智能体与会话 > 输入框** 中开关（对应同一个配置项，修改后立即生效）。非交互模式（`kimi -p`）、已取消、失败或阻塞的轮次不会生成预测。
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | `boolean` | `true`（ACP 与 VS Code 下未显式配置时为 `false`） | 是否在轮次结束且会话空闲时预测下一条提示词；设为 `false` 关闭 |
+
+```toml
+[prompt_prediction]
+enabled = false
 ```
 
 ## `token_counting`
@@ -447,9 +464,8 @@ timeout_ms = 30000
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `keep_alive_on_exit` | `boolean` | `false` | 会话关闭时是否保留仍在运行的后台任务；print 模式下仅作 `print_background_mode` 的回退：`true` 等价于 `drain` |
+| `keep_alive_on_exit` | `boolean` | `false` | 会话关闭或 Kimi Code 退出时是否保留本机上仍在运行的后台 `Bash` 命令；后台子 Agent 以及远程环境中的命令始终会停止。保留的命令不再受 Kimi Code 管理，重新打开会话后显示为已丢失，需要自行结束。print 模式下另作 `print_background_mode` 的回退：`true` 等价于 `drain` |
 | `kill_grace_period_ms` | `integer` | `5000` | 任务被请求正常终止后，等待自行结束的宽限时间（毫秒），超时后强制停止 |
-| `bash_auto_background_on_timeout` | `boolean` | `true` | 前台 `Bash` 命令超时后转为后台任务而非终止；设为 `false` 恢复超时即终止 |
 | `bash_task_timeout_s` | `integer` | `0` | 后台 `Bash` 任务默认超时（秒），也用于前台命令转入后台后的重新计时；缺省或 `0` 表示无超时，任务运行到自行结束或被手动停止；单次调用显式传入的 `timeout` 不受影响 |
 | `print_background_mode` | `"exit" \| "drain" \| "steer"` | `"steer"` | 仅 print 模式生效；`"exit"` 立即退出、`"drain"` 等待终态（结果不回馈）、`"steer"` 由后台任务合成消息继续 turn（合成消息续跑至无未决任务） |
 | `print_wait_ceiling_s` | `integer` | `2147483` | 等待/steer 循环的墙钟上限（秒），非 print 模式或 `"exit"` 时无效 |
@@ -523,7 +539,7 @@ enabled = false
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `name` | `string` | — | Agent 在系统提示词中的自称（填充 `${product_name}` 变量，你自己的 `SYSTEM.md` 和 agent 文件同样适用） |
+| `name` | `string` | — | Agent 在内置系统提示词中的自称（填充内置模板中的 `${product_name}`；自定义 `SYSTEM.md` 和 Agent 文件不展开 `${product_name}`） |
 | `slug` | `string` | 由 `name` 派生 | 协议字段中的机器标识：`User-Agent` 产品名与 MCP 客户端名；省略时由 `name` 派生（转小写，非字母数字折叠为 `-`） |
 
 ```toml
@@ -581,12 +597,12 @@ max_chars = 100000
 
 ## `image`
 
-`image` 控制图片发送给模型前的压缩行为，对所有图片入口生效（粘贴或附加的图片、`Read` / `ReadMediaFile` 读图、MCP 工具结果里的图片等）。图片进入会话时会无损保存原图，并在每次构建模型请求时按本次发送通道从原图做一次适配。
+`image` 控制图片发送给模型前的压缩行为，对所有图片入口生效（粘贴或附加的图片、`Read` 读图、MCP 工具结果里的图片等）。图片进入会话时会无损保存原图，并在每次构建模型请求时按本次发送通道从原图做一次适配。
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `max_edge_px` | `integer` | `2000` | 图片最长边上限（像素）。超过时按比例缩小到该值以内；调大可保留更多细节，代价是更大的请求体积 |
-| `read_byte_budget` | `integer` | `512000`（500 KB） | 图片以内嵌方式（base64 编码放进请求体）发给模型时的单图字节预算，超出时在发送前压缩。以文件上传方式发给模型（例如 Kimi 模型）的图片不占请求体，不受此限制，只受 `max_edge_px` 约束；使用 `full_resolution` 读取的图片跳过默认适配，内嵌发送时超出供应商单图字节硬上限（或调高后的 `read_byte_budget`）会被省略并提示裁剪，文件上传发送时按原图上传 |
+| `read_byte_budget` | `integer` | `512000`（500 KB） | 图片以内嵌方式（base64 编码放进请求体）发给模型时的单图字节预算，超出时在发送前压缩。以文件上传方式发给模型（例如 Kimi 模型）的图片不占请求体，不受此限制，只受 `max_edge_px` 约束；使用 `ReadMediaFile` 的 `full_resolution`（仅在媒体读取并入 [`Read`](../reference/tools.md#文件类) 之前创建的会话中可用）读取的图片跳过默认适配，内嵌发送时超出供应商单图字节硬上限（或调高后的 `read_byte_budget`）会被省略并提示裁剪，文件上传发送时按原图上传 |
 
 无法重新编码的图片（例如 GIF、动态 WebP 或解码器无法读取的图片）跳过压缩，内嵌发送时在供应商单图字节上限内原样发送，不受 `read_byte_budget` 控制。
 
@@ -650,7 +666,6 @@ tower = true
 
 [experimental.desktop]
 beta = false
-context_inspector = true
 notify_user = true
 ```
 
@@ -685,9 +700,11 @@ api_key = "sk-xxx"
 
 如果用户 `config.toml` 无法读取、TOML 解析失败或配置节校验失败，会话会使用默认值或最后一份有效的校验后配置继续运行，error 和 warning 诊断仍会显示在配置诊断及非交互输出中。文件无法读取或解析期间，配置写回仍会被阻止。
 
-项目规则仅在本地环境且 workspace 已信任时从 `.kimi-code/local.toml` 读取，省略 `scope` 时默认为 `project`。远程环境不支持项目规则。项目规则修改后需要新建会话生效，不会热重载。
+项目规则仅在本地环境且工作区已受信任时从 `.kimi-code/local.toml` 读取，省略 `scope` 时默认为 `project`。远程环境不支持项目规则。项目规则修改后需要新建会话生效，不会热重载。
 
 也可以在 `[permission]` 下设置 `dangerous_command_guard = false` 完全关闭所有内置 guard 确认策略：危险命令、敏感文件（如 `.env`、`id_rsa`）访问、git 控制路径访问在 "Always Ask" 和 "Ask When Needed" 模式下不再触发审批（"Never Ask" 模式本就不启用这些策略），默认 `true`。环境变量 `KIMI_CODE_DANGEROUS_COMMAND_GUARD=false` 会覆盖文件设置。全部内置 guard 关闭后，"Ask When Needed" 模式下只有你自己配置的 `ask` 规则仍会要求确认；"Always Ask" 模式下未被自动放行的工具照旧逐个询问。`Read`/`Write`/`Edit` 对秘密文件的硬阻断保持不变。此开关只适用于已经在 Agent 之外统一命令限权的环境。
+
+如需开启敏感文件确认策略，可以在 `[permission]` 下设置 `sensitive_file_guard = true`（默认 `false`，可被环境变量 `KIMI_CODE_SENSITIVE_FILE_GUARD` 覆盖）。开启后（且 `dangerous_command_guard` 未关闭），直接文件工具以及带字面敏感路径参数或重定向目标的 Bash 命令（如 `cat .env`、`echo TOKEN=x > ~/.ssh/id_rsa`）在 "Always Ask" 和 "Ask When Needed" 模式下都会先询问；显式 `allow` 规则仍优先生效。默认（或设为 `false` 时）不触发这些敏感文件询问，但保留危险命令与 git 控制路径守卫，`Read`/`Write`/`Edit` 对秘密文件的硬阻断也保持不变。
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
@@ -716,6 +733,33 @@ decision = "ask"
 pattern = "Bash"
 ```
 
+### 文件规则
+
+`Read`、`Write`、`Edit` 规则的参数模式是路径。相对路径从工作目录算起，`~` 表示用户主目录。要让 Agent 不碰某个目录，需要对每个可能访问它的工具分别写 `deny` 规则：
+
+```toml
+[[permission.rules]]
+decision = "deny"
+pattern = "Read(secrets/**)"
+
+[[permission.rules]]
+decision = "deny"
+pattern = "Write(secrets/**)"
+
+[[permission.rules]]
+decision = "deny"
+pattern = "Edit(secrets/**)"
+```
+
+- **隐藏文件**：在 `deny` 和 `ask` 规则里，`*` 和 `**` 也匹配以点开头的名字。`Read(secrets/**)` 包含 `secrets/.token`，`Write(**)` 包含 `.github/workflows/ci.yml`。在 `allow` 规则里不匹配，需要自己写出这个点，例如 `Write(.github/**)`。其他工具的规则也一样：`Bash(rm *)` 作为 `deny` 规则时也包含 `rm .env`。
+- **搜索**：被带路径的 `Read` `deny` 规则覆盖的文件，不会出现在 `Grep` 和 `Glob` 的结果里。`Glob` 的 `deny` 规则（如 `Glob(secrets/**)`）只让文件名不出现在 `Glob` 的结果里。`ask` 规则不影响搜索结果。
+- **符号链接**：`deny` 和 `ask` 规则同时检查 Agent 使用的路径和它实际指向的文件，`allow` 规则只检查 Agent 使用的路径。如果无法确定路径指向哪里（例如链接的目标不存在），所有带路径的 `deny` 和 `ask` 规则都会对它生效。如果规则里符号链接的前面有通配符，请再加一条写真实路径的规则。
+- **硬链接**：用 `ln` 等命令给同一个文件起的另一个名字不会被识别，请为那个名字也加一条规则。
+
+::: warning 注意
+文件规则管不到 `Bash`。配置了上面的规则后，`cat secrets/token` 这样的命令或脚本仍然能读到这个目录。MCP 工具、自定义工具和 hook 也不受限制。如果也要拦住命令，请对 `Bash` 设置 `deny` 或 `ask` 规则，或者在访问不到这些文件的环境里运行 Kimi Code。
+:::
+
 ::: tip
 MCP server 的声明配置写在 `~/.kimi-code/mcp.json` 或项目内 `.kimi-code/mcp.json` 中，不在 `config.toml` 里。交互式配置入口是 `/mcp-config`，详见 [Model Context Protocol](../customization/mcp.md)。
 :::
@@ -738,7 +782,7 @@ MCP server 的声明配置写在 `~/.kimi-code/mcp.json` 或项目内 `.kimi-cod
 | --- | --- | --- | --- |
 | `type` | `string` | 是 | `"ssh"` |
 | `host` | `string` | 是 | SSH 主机；经系统 `ssh` 启动，`~/.ssh/config`（用户、端口、密钥、`ProxyJump`、`ControlMaster`）照常生效 |
-| `remoteBin` | `string` | 否 | 目标环境上 `kimi` 的路径，POSIX 默认 `~/.kimi-code/bin/kimi`，Windows 默认 `~/.kimi-code/bin/kimi.exe`。支持含空格的绝对路径、目标账户主目录下的 `~/` 路径或目标 `PATH` 中的裸名称（如 `kimi`） |
+| `remoteBin` | `string` | 否 | 目标环境上 `kimi` 的路径，支持含空格的绝对路径、目标账户主目录下的 `~/` 路径或目标 `PATH` 中的裸名称（如 `kimi`）。POSIX 未设置时会用一次 SSH 依次探测 `~/.kimi-code/bin/kimi`、`command -v kimi` 及常见安装目录并缓存可用路径。Windows 默认 `~/.kimi-code/bin/kimi.exe` |
 | `defaultCwd` | `string` | 否 | 绑定会话时工作目录的预填值，不在本机校验 |
 
 ### Docker 条目
@@ -789,6 +833,17 @@ remoteBin = "/root/.kimi-code/bin/kimi"
 defaultCwd = "/workspace"
 ```
 
+## 修改配置后的生效时机
+
+不同配置的生效时机不同。默认开启文件监听（`[watch] enabled = true` 且未设置 `KIMI_CODE_WATCH=false`）时，能自动感知的变更无需手动执行 `/reload`；关闭监听时，外部修改文件后需执行 `/reload` 重读。无论在哪种情况下，当前会话已冻结的顶层工具列表与系统提示词前缀都不会被原地改写，运行期新增的工具与内容变更通过提醒和 `select_tools` 按需披露。
+
+| 生效档位 | 涵盖配置 | 生效方式 |
+| --- | --- | --- |
+| 保存即生效（Harness 侧即时对账） | `[[hooks]]`、`mcp.json` 与插件 MCP 开关、`AGENTS.md`、Skill 目录、子 Agent `.md` 文件、`[permission]`、`default_permission_mode`、`[tools]`、`[watch]` | 开启监听时保存自动生效；Hook 下次触发即用新索引；MCP Server 自动建连/注销并在下一 Step 公告工具变化；`AGENTS.md`、Skill 与子 Agent 变更在下一 Step 提醒模型（新派生的子 Agent 直接使用最新定义）；KimiCU 等 Capability 安装就绪后自动重连此前失败的对应插件 MCP |
+| 下一 Step 或下次对应操作生效 | `[mcp]`（超时与重连参数）、`[loop_control]`、`[autoReview]`、`[token_counting]`、`[task]`、`[read]`、`[image]`、`[skills]`、`[subagent]`、`[swarm]` | 在下一步的压缩检查、下一次建连/重连、评审、文件读取、图片处理或子 Agent 派发时读取最新值 |
+| 仅新会话（或显式切换）生效 | `default_model`、`[providers]`、`[models]`、`[secondary_model]`、`[thinking]`、`defaultCwd`、插件 `sessionStart` 钩子，以及生效时机为「新会话」的实验开关 | 新建会话时使用新配置；已有会话保持启动时绑定的模型与目录，模型相关变更可通过 `/model` 显式切换，插件 `sessionStart` 仅在新会话运行 |
+| 必须重启进程生效 | `[database]`、`[services]`、`[environments]` 的运行时绑定，以及生效时机为「重启进程」的实验开关 | 进程启动时初始化，修改后需退出并重新启动 Kimi Code CLI |
+
 ## `tui.toml`
 
 除了 `config.toml`，CLI 还在同一目录下用一份配套的 `tui.toml` 保存终端界面与客户端偏好（`~/.kimi-code/tui.toml`，或覆盖后的 `$KIMI_CODE_HOME/tui.toml`）。它在首次运行时以默认值创建，交互式命令 `/config`、`/theme`、`/editor` 会自动写入，通常无需手动编辑。文件格式有误时，CLI 会回退到默认值并给出提示，而不是启动失败。
@@ -796,6 +851,7 @@ defaultCwd = "/workspace"
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `theme` | `string` | `auto` | 配色主题：`auto`、`dark`、`light` 或[自定义主题](../customization/themes.md)名 |
+| `language` | `string` | `en` | 终端界面的语言：`en`（英文）或 `zh`（简体中文） |
 | `tui_mode` | `string` | `fullscreen` | 界面布局：`regular` 渲染进终端滚动缓冲区；`fullscreen` 部分组件支持鼠标交互，交互更顺手 |
 | `copy_on_select` | `boolean` | `true` | 仅全屏模式：选中文本即复制；也可以按 `Ctrl-C` 复制 |
 | `wheel_scroll_lines` | `"auto" \| integer` | `"auto"` | 仅全屏模式：每次鼠标滚轮事件滚动的行数（`"auto"` 或正整数）；`"auto"` 会在快速滚动时自动提速 |
@@ -823,6 +879,7 @@ model、cwd、git 分支、permission 模式、plan 模式、上下文用量、s
 ```toml
 # ~/.kimi-code/tui.toml
 theme = "auto" # "auto" | "dark" | "light" | 自定义主题名
+# language = "en" # "en" | "zh"
 # tui_mode = "fullscreen" # "fullscreen" | "regular"
 copy_on_select = true # 仅全屏模式：false 表示按 Ctrl-C 才复制
 # wheel_scroll_lines = "auto" # 仅全屏模式："auto" 或每次滚轮事件滚动的行数（如 1、2、3、5、10）
@@ -851,7 +908,7 @@ thinking = "grouped" # "grouped" | "ungrouped"
 # command = "~/.kimi-code/statusline.sh"
 ```
 
-修改在下次启动时生效，或用 `/reload-tui` 立即生效（只重载 `tui.toml`）；`/reload` 会同时重载 `config.toml` 和 `tui.toml`。
+修改在下次启动时生效，或用 `/reload-tui` 立即生效（只重载 `tui.toml`）。`/reload` 只重载 `config.toml` 和会话，不会应用 `tui.toml`。
 
 ## 项目级本地配置
 
@@ -872,9 +929,11 @@ thinking = "grouped" # "grouped" | "ungrouped"
 additional_dir = ["/absolute/path/to/shared"]
 ```
 
+如果某个路径已不存在或不再指向目录，Kimi Code 会跳过该项并显示警告。你仍可打开原会话，使用其他有效目录。路径会保留在 `local.toml` 中，恢复目录后重新加载项目即可。手动导入列表前，请先修正失效的路径。
+
 目录以绝对路径存储，与具体机器相关。因此建议把 `.kimi-code/local.toml` 加入项目的 `.gitignore`，避免被提交。
 
-除了 `local.toml`，项目 `.kimi-code/` 目录还可以放 `mcp.json`（项目级 MCP server），受工作区信任门控：在启动提示中选择信任该项目后才生效。详见 [Model Context Protocol](../customization/mcp.md)。
+除了 `local.toml`，项目 `.kimi-code/` 目录还可以放 `mcp.json`（项目级 MCP server），受工作区信任门控：在启动提示中选择信任该工作区后才生效。详见 [Model Context Protocol](../customization/mcp.md)。
 
 ## 组织受管策略
 
@@ -906,7 +965,7 @@ additional_dir = ["/absolute/path/to/shared"]
 
 受管的 `AGENTS.md` 与 `rules/*.md`（合计上限 64 KB）在每次请求时追加到主 Agent 和 subagent 的系统提示词末尾；上下文压缩、生成会话标题等内部调用不追加。这些内容不会写入会话快照，因此修改后在下一轮对话以及恢复旧会话时都会生效。
 
-`mcp.json` 中的 server 作为只读的 `managed` 来源随会话启动，即使项目未受信任也会生效，用户无法禁用或覆盖。低优先级来源中的同名 server 不会启动；将某个条目设为 `{ "enabled": false }` 可在所有其他来源中禁用该名称的 server。`stdio` server 的相对 `cwd` 按受管根目录解析。
+`mcp.json` 中的 server 作为只读的 `managed` 来源随会话启动，即使工作区未受信任也会生效，用户无法禁用或覆盖。低优先级来源中的同名 server 不会启动；将某个条目设为 `{ "enabled": false }` 可在所有其他来源中禁用该名称的 server。`stdio` server 的相对 `cwd` 按受管根目录解析。
 
 ### `policy.toml` 约束
 

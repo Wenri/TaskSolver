@@ -39,9 +39,10 @@ no-op-safe) plus **three one-line emit sites**:
   `kimi_request` per attempt (the full normalized systemPrompt + tools + messages via
   `wiretapEmitAttempt` on the observation's `context`, reading `model.spec.name` in 2.7+ or
   `model.name` in ≤ 2.6.x); after `this.observer.reportEvent(...)` → `kimi_event` per
-  `LlmRunEvent` (`part`/`usage`/`timing`/`finish` via `wiretapEmitRunEvent`: a `part` for each
-  `llm.delta.part`, named `llm.streaming.part` before 2.8.0, and the rest from the `done` outcome
-  of `llm.ended`).
+  `LlmRunEvent` (`part`/`usage`/`timing`/`finish` via `wiretapEmitRunEvent` on `this.context`: a
+  `part` for each `llm.delta.part`, named `llm.streaming.part` before 2.8.0, and the rest from the
+  `done` outcome of `llm.ended`). Both skip non-turn side operations (`context.source.type !==
+  'turn'`, such as 2.12.0's shell-mode `prompt_prediction`).
 - `wire/wireService.ts` `appendRecord()` (`appendRecordLow()` before 2.10.0) → `kimi_wire` (every
   appended wire-journal record in its runtime form + its agent scope, once: 2.10.0's
   `appendOpened()` re-applies the appends a stale rewrite deferred; reading/restoring the journal
@@ -81,14 +82,15 @@ Built by **`pixi install`** (setup.py's `_build_kimi`; the addon compiles its ow
    directory walk). A stub
    `vis-web-asset.ts` is written so the vite/tailwind prebuild is skipped (breaks only
    `kimi vis`); invoking tsdown directly (not `pnpm run build`) also skips the darwin/win32
-   native-asset copy and the dist-web check. This emits
-   `vendor/kimi-code/apps/kimi-code/dist/main.mjs`, the whole CLI: 2.10.0 removed full-text
+   native-asset copy and the dist-web check. Since 2.12.0 this emits
+   `vendor/kimi-code/apps/kimi-code/dist/{main,app}.mjs` (`main.mjs` starts the compile cache
+   and imports `app.mjs`, the bundled CLI; 2.10.0 removed full-text
    search with its sibling search worker, and the session index is `node:sqlite` in an
-   eval'd worker.
+   eval'd worker).
 2. the addon — `cmake … kimi/native` → `native/build/wirecap_node.node`, built with GCC LTO
    across the addon and its bridge copy (`TASKSOLVER_LTO`, default on).
 
-Both are bundled into the wheel at `pykimi/vendor/{main.mjs,wirecap_node.node}` and resolved
+All three are bundled into the wheel at `pykimi/vendor/{main.mjs,app.mjs,wirecap_node.node}` and resolved
 package-only (`wirecap.runtime.vendor.vendored`). The build is **required, with no skip/opt-out**.
 The workspace pins Node.js 26 to satisfy the frozen dependency graph (which excludes Node.js 25).
 Node supplies node + npm/npx for pnpm and the N-API headers at

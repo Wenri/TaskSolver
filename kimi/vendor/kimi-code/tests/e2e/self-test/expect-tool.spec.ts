@@ -25,7 +25,7 @@ const ONLY_OVER_ACP = {
 };
 const FINISHED_WAIT_ON_ACP =
   'When the wait sees its task finish, the agent ends the turn and answers in a turn it starts on its own; an ACP editor sees no start of that turn, so the steps cannot wait for its reply.';
-const NO_STEER_ON_ACP = 'ACP has no way to send a message while a turn runs, so nothing can interrupt the wait there.';
+const NO_TASK_STOP_ON_ACP = 'The background command outlives the turn, and the editor has no way to stop it before the scenario ends.';
 const QUESTION = 'Which database should we use?';
 const ASK = askUserQuestion({ questions: [{ question: QUESTION, header: 'Database', options: [{ label: 'Postgres' }, { label: 'SQLite' }], multi_select: false }] });
 const DISMISSED_WITHOUT_QUESTION_ON_TUI = 'The terminal UI shows a dismissed question only as dismissed, without the question it asked.';
@@ -85,7 +85,7 @@ selfTest('expectTool', {
       await product.expectTool({ name: 'TaskOutput', status: 'done', outcome: 'finished' });
       await product.expectTranscript('The build finished.');
     }),
-    'finds a wait that new input interrupted, before the message that interrupted it': selfTestCase({ except: { acp: NO_STEER_ON_ACP } }, async ({ product, model }) => {
+    'finds a wait that new input interrupted, before the message that interrupted it': selfTestCase({ except: { acp: NO_TASK_STOP_ON_ACP } }, async ({ product, model }) => {
       model.script(bash({ command: LONG_BUILD, description: 'Run the long build', run_in_background: true }), taskOutput({ timeout: 90 }), say('Looking at the logs.'));
       await product.send('Run the long build and wait for it.');
       await product.approve();
@@ -198,6 +198,19 @@ selfTest('expectTool', {
         await product.waitIdle();
         await product.expectTool({ name: 'Bash', target: 'sleep 20', status: 'failed' });
         expect(model.requests('main')).toHaveLength(1);
+      },
+    },
+    'counts a stopped command in a group as stopped, not failed': {
+      run: async ({ product, model }) => {
+        model.script(bash(PRINT_READY), bash(PRINT_TWO_LINES_THEN_WAIT));
+        await product.send('Run a quick command, then a slow one.');
+        await product.approve();
+        await product.approve();
+        await product.expectTool({ name: 'Bash', target: PRINT_TWO_LINES_THEN_WAIT, status: 'running', output: 'ready' });
+        await product.stop();
+        await product.waitIdle();
+        await product.expectTool({ name: 'Bash', target: PRINT_TWO_LINES_THEN_WAIT, status: 'failed' });
+        await product.expectTool({ name: 'Bash', target: PRINT_READY, status: 'done' });
       },
     },
     'finds what a finished command printed, and finds the command again without asking for its output': {

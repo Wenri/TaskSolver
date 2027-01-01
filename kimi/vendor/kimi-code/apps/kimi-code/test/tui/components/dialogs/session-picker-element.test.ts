@@ -1,3 +1,4 @@
+import { visibleWidth } from '@moonshot-ai/pi-tui';
 import chalk from 'chalk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +9,7 @@ import {
   type SessionsScope,
 } from '#/tui/components/dialogs/session-picker';
 import { BRAILLE_SPINNER_INTERVAL_MS } from '#/tui/constant/rendering';
+import { setLocale } from '#/tui/i18n';
 import { currentTheme } from '#/tui/theme';
 import { darkColors, lightColors } from '#/tui/theme/colors';
 import { invalidateThemedContent } from '#/tui/tui-state';
@@ -15,6 +17,7 @@ import { invalidateThemedContent } from '#/tui/tui-state';
 import {
   blurToEditor,
   click,
+  drag,
   elementTexts,
   expectSameBothWays,
   key,
@@ -108,11 +111,15 @@ function find(screen: Screen, text: string): { x: number; y: number } {
   const rows = screen.vt.getViewport();
   const y = rows.findIndex((row) => row.includes(text));
   if (y < 0) throw new Error(`no "${text}" on the screen:\n${rows.join('\n')}`);
-  return { x: rows[y]!.indexOf(text), y };
+  return { x: visibleWidth(rows[y]!.slice(0, rows[y]!.indexOf(text))), y };
 }
 
 function send(screen: Screen, code: number, final: 'M' | 'm', { x, y }: { x: number; y: number }): void {
   screen.vt.sendInput(`\u001B[<${String(code)};${String(x + 1)};${String(y + 1)}${final}`);
+}
+
+function belowHints(rows: readonly string[]): readonly string[] {
+  return rows.slice(rows.indexOf('', rows.findIndex((row) => row.includes('↑↓ navigate'))));
 }
 
 function background(screen: Screen, { x, y }: { x: number; y: number }): string {
@@ -140,6 +147,7 @@ afterEach(() => {
   vi.useRealTimers();
   chalk.level = chalkLevel;
   currentTheme.setPalette(darkColors);
+  setLocale('en');
 });
 
 describe('SessionPickerComponent head and foot on the new host', () => {
@@ -257,6 +265,22 @@ describe('SessionPickerComponent head and foot on the new host', () => {
     }
   });
 
+  it('draws the Chinese tabs whole, as the lines did, and switches to the one that is clicked', async () => {
+    setLocale('zh');
+    const picked = await expectPickerSameAsLines({}, [
+      (screen) => {
+        expect(screen.vt.getViewport().join('\n')).toContain(' 当前工作目录   当前工作区   全部 ');
+      },
+      pastClickGuard,
+      (screen) => {
+        const { x, y } = find(screen, ' 全部 ');
+        send(screen, 0, 'M', { x: x + 1, y });
+        send(screen, 0, 'm', { x: x + 1, y });
+      },
+    ]);
+    expect(picked).toEqual(['all ses_0']);
+  });
+
   it('switches to the next tab from the > marker of a narrow strip', async () => {
     const onSelectScope = vi.fn<(scope: SessionsScope, selected: string) => void>();
     const picker = new SessionPickerComponent(options({ onSelectScope }));
@@ -306,25 +330,17 @@ describe('SessionPickerComponent head and foot on the new host', () => {
     }
   });
 
-  it('copies the head and the foot without the tabs or the rules', async () => {
+  it('copies the title of the head without the search hint, the tabs, the rules or the keys, and selects nothing of the count at the foot', async () => {
     const picker = new SessionPickerComponent(options({ hasMore: true }));
     const screen = await showOnDomHost(picker, { width: 100, height: 40 });
     try {
-      const title = find(screen, 'Sessions');
       const hint = find(screen, 'Esc cancel');
-      send(screen, 0, 'M', title);
-      send(screen, 32, 'M', { x: hint.x + 'Esc cancel'.length, y: hint.y });
-      send(screen, 0, 'm', { x: hint.x + 'Esc cancel'.length, y: hint.y });
-      for (let frame = 0; frame < 20 && copies.length === 0; frame++) await screen.vt.waitForRender();
+      expect(await drag(screen, copies, find(screen, 'Sessions'), { x: hint.x + 'Esc cancel'.length, y: hint.y })).toEqual({
+        copied: 'Sessions',
+        highlighted: ['Sessions'],
+      });
       const count = find(screen, '3 loaded');
-      send(screen, 0, 'M', { x: 0, y: count.y });
-      send(screen, 32, 'M', { x: 99, y: count.y + 1 });
-      send(screen, 0, 'm', { x: 99, y: count.y + 1 });
-      for (let frame = 0; frame < 20 && copies.length < 2; frame++) await screen.vt.waitForRender();
-      expect(copies).toEqual([
-        'Sessions  (type to search)\n↑↓ navigate · Tab switch · Ctrl+A all · Enter select · Esc cancel',
-        '3 loaded · scroll for more',
-      ]);
+      expect(await drag(screen, copies, count, { x: 99, y: count.y + 1 })).toEqual({ copied: undefined, highlighted: [] });
     } finally {
       screen.state.ui.stop();
     }
@@ -378,6 +394,64 @@ describe('SessionPickerComponent head and foot on the new host', () => {
       click('Session 4')(screen);
       await settle(screen);
       expect(onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'ses_4' }));
+    } finally {
+      screen.state.ui.stop();
+    }
+  });
+
+  it('cuts a long title before the time and the current mark, and a long prompt at the end, as the lines did', async () => {
+    const title = '请列出所有接口的名称、参数和返回值，并说明每个接口在什么情况下会返回错误，以及调用方应该如何处理';
+    const prompt = 'Now compare the list with the documentation page by page, and write down every difference that you find on the way';
+    const long: SessionRow[] = [
+      { id: 'ses_zh', title, last_prompt: prompt, work_dir: '/tmp/project', updated_at: NOW },
+      { id: 'ses_en', title: prompt, last_prompt: title, work_dir: '/tmp/project', updated_at: NOW - 3_600_000 },
+    ];
+    for (const width of [100, 80, 60, 44, 36]) {
+      const [lines, elements] = await Promise.all(
+        [LineSessionPicker, SessionPickerComponent].map(async (Picker) => {
+          const screen = await showOnDomHost(new Picker(options({ sessions: long, currentSessionId: 'ses_zh' })), { width, height: 40 });
+          try {
+            await settle(screen);
+            return screen.vt.getViewport().map((row) => row.replaceAll(/… {3}(?=\S)/g, '…  ').trimEnd());
+          } finally {
+            screen.state.ui.stop();
+          }
+        }),
+      );
+      expect(elements!.find((row) => row.includes('请列出')), String(width)).toMatch(/… {2}just now {2}← current$/);
+      expect(belowHints(elements!), String(width)).toEqual(belowHints(lines!));
+    }
+
+    const screen = await showOnDomHost(new SessionPickerComponent(options({ sessions: long })), { width: 60, height: 40 });
+    try {
+      await settle(screen);
+      const from = find(screen, '请列出');
+      const to = find(screen, 'Now compare the list with');
+      send(screen, 0, 'M', from);
+      send(screen, 32, 'M', { x: 59, y: from.y + 2 });
+      send(screen, 0, 'm', { x: 59, y: from.y + 2 });
+      for (let frame = 0; frame < 20 && copies.length === 0; frame++) await screen.vt.waitForRender();
+      expect(to.y).toBe(from.y + 2);
+      expect(copies).toEqual([[`${title}  just now`, 'ses_zh   /tmp/project', prompt].join('\n')]);
+    } finally {
+      screen.state.ui.stop();
+    }
+  });
+
+  it('copies the title of a session without a time as it is, also of the current one', async () => {
+    const untimed = sessions(2).map((session) => ({ ...session, updated_at: 0 }));
+    const screen = await showOnDomHost(new SessionPickerComponent(options({ sessions: untimed })), { width: 60, height: 40 });
+    try {
+      await settle(screen);
+      const from = find(screen, 'Refactor the session list');
+      const to = find(screen, 'Session 1');
+      send(screen, 0, 'M', from);
+      send(screen, 32, 'M', { x: 59, y: to.y });
+      send(screen, 0, 'm', { x: 59, y: to.y });
+      for (let frame = 0; frame < 20 && copies.length === 0; frame++) await screen.vt.waitForRender();
+      expect(copies).toEqual([
+        ['Refactor the session list', 'ses_0   /tmp/project-0', 'prompt 0', '', 'Session 1'].join('\n'),
+      ]);
     } finally {
       screen.state.ui.stop();
     }

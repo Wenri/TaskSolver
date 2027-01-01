@@ -60,6 +60,7 @@ Optional fields:
 | `deferred` | `boolean` | All | Set to `false` to put tools directly into the top-level list; defaults to global `default_deferred` (load on demand). See [Loading tools on demand](#loading-tools-on-demand) |
 | `startupTimeoutMs` | `number` | All | Connection timeout from `1` to `2147483647` ms; default `30000` |
 | `toolTimeoutMs` | `number` | All | Single tool-call timeout from `1` to `2147483647` ms |
+| `trustReadOnlyHint` | `boolean` | All | Trust this server's read-only declarations for [tool approval review](../configuration/config-files.md#auto-review). Defaults to `false`. |
 | `enabledTools` | `string[]` | All | Tool allowlist |
 | `disabledTools` | `string[]` | All | Tool blocklist |
 
@@ -68,6 +69,12 @@ Plugins can also declare MCP servers in their manifest, enabled by default. See 
 ::: warning Note
 stdio entries in a project-level `.kimi-code/mcp.json` execute commands when a session starts. Only enable them in repositories you trust.
 :::
+
+### Trusting read-only tools
+
+Set `"trustReadOnlyHint": true` on a server in `~/.kimi-code/mcp.json` only if you trust how it classifies its tools. The server must also declare `annotations.readOnlyHint: true` for the tool. Kimi Code then skips the review model for that tool when no explicit permission rule applies. Always Ask mode stays unchanged.
+
+Only a full user or organization-managed server entry can enable this setting. A project or plugin cannot grant itself trust, even if it uses the same server name. Check all arguments before enabling trust. For example, a screenshot tool may write a local file when given a filename.
 
 ### Authentication and OAuth
 
@@ -214,7 +221,7 @@ MCP tool results follow three rules: **text and structured data** go directly to
 ### Media and file attachments
 
 - **Originals preserved**: Attachments that cannot be delivered directly due to format or size limits are saved to the session's media storage. Embedded image, audio, and video originals are kept even when delivered unchanged, so later provider conversion or history reduction cannot lose them, and they are not evicted by the image cache.
-- **How they are read**: Originals have absolute paths and stable `kimi-file://` references. The agent passes a reference as `path` to `Read` or `ReadMediaFile` without needing workspace filesystem access, and pagination and forked sessions keep the reference valid.
+- **How they are read**: Originals have absolute paths and stable `kimi-file://` references. The agent passes a reference as `path` to `Read` without needing workspace filesystem access, and pagination and forked sessions keep the reference valid.
 - **Format handling**: Text attachments such as CSV, HTML, JSON, and plain SVG use readable extensions; for binary formats `Read` cannot open, the error includes a server-local path when available for external converters that can access that filesystem.
 - **Image reuse**: For providers that support image uploads and file references, later model requests reuse a newly returned MCP image after its first upload.
 

@@ -242,7 +242,7 @@ let configTomlSeq = 0;
 async function writeConfigToml(dir: string, content: string): Promise<void> {
   configTomlSeq += 1;
   const tmpPath = join(dir, `config.toml.${process.pid}.${configTomlSeq}.tmp`);
-  await writeFile(tmpPath, content, 'utf-8');
+  await writeFile(tmpPath, (content + '\n[prompt_prediction]\nenabled = false\n'), 'utf-8');
   await replaceFile(tmpPath, join(dir, 'config.toml'));
 }
 
@@ -330,7 +330,7 @@ describe('server-v2 /api/v1 prompts', () => {
     const model = await startFakeModel();
     await model.listen();
     model.script(held('first-turn', say('first answer')), say('second answer'));
-    await writeKimiConfig(home as string, { ...fakeModelConfig(model), defaultPermissionMode: 'yolo' });
+    await writeKimiConfig(home as string, { ...fakeModelConfig(model), defaultPermissionMode: 'yolo', promptPrediction: { enabled: false } });
     await writeMcpConfig(join(home as string, 'mcp.json'), { slow: { transport: 'http', url: mcp.url } });
     await (server as RunningServer).core.accessor.get(IConfigService).reload();
 
@@ -443,7 +443,7 @@ describe('server-v2 /api/v1 prompts', () => {
     const model = await startFakeModel();
     await model.listen();
     model.script(held('first-turn', say('first done')), say('second done'));
-    await writeKimiConfig(home as string, { ...fakeModelConfig(model), defaultPermissionMode: 'yolo' });
+    await writeKimiConfig(home as string, { ...fakeModelConfig(model), defaultPermissionMode: 'yolo', promptPrediction: { enabled: false } });
     await writeMcpConfig(join(home as string, 'mcp.json'), { slow: { transport: 'http', url: mcp.url } });
     await (server as RunningServer).core.accessor.get(IConfigService).reload();
 
@@ -2368,6 +2368,33 @@ describe('server-v2 /api/v1 prompts', () => {
     } finally {
       await rm(remoteRoot, { recursive: true, force: true });
     }
+  });
+
+  it('says why files, attachments and skills are unavailable while the remote environment is offline or gone', async () => {
+    const remote = await createRemoteBoundSession();
+    const bytes = Buffer.from('%PDF-1.4 fake pdf bytes');
+    const uploaded = await uploadFile(bytes, 'application/pdf', 'report.pdf');
+    const attachment = { type: 'file', file_id: uploaded.id, name: 'report.pdf', media_type: 'application/pdf', size: bytes.length };
+    const requests: Array<[string, object]> = [
+      ['fs:list', { path: '.' }],
+      ['prompts', { content: [attachment] }],
+      ['skills/write-goal:activate', { attachments: [attachment] }],
+    ];
+    const answers = () => Promise.all(requests.map(async ([path, body]) => {
+      const answer = await call<unknown>('POST', `/api/v1/sessions/${remote.id}/${path}`, body);
+      return [answer.body.code, answer.body.msg];
+    }));
+    const environment = server!.core.accessor.get(IEnvironmentService).current('remote-test') as FakeEnvironment;
+
+    environment.setStatus('disconnected');
+    expect(await answers()).toEqual(requests.map(() => [40926, 'environment remote-test is disconnected']));
+
+    environment.setStatus('ready');
+    expect((await call<unknown>('POST', `/api/v1/sessions/${remote.id}/fs:list`, { path: '.' })).body.code).toBe(0);
+
+    await remote.dispose();
+    expect(await answers()).toEqual(requests.map(() => [40420, 'environment remote-test does not exist']));
+    await expectNoLocalAttachments(remote.id);
   });
 
   it('rejects an upload file part missing metadata', async () => {

@@ -76,8 +76,14 @@ function modelNameOf(value: unknown): string | undefined {
   return typeof spec?.['name'] === 'string' ? spec['name'] : undefined;
 }
 
+function isSideRequest(value: unknown): boolean {
+  const obj = recordOf(value);
+  const source = recordOf(obj?.['source']);
+  return source !== undefined && source['type'] !== 'turn';
+}
+
 export function wiretapEmitAttempt(resolved: unknown, attemptRequest: unknown): void {
-  if (addon === undefined) return;
+  if (addon === undefined || isSideRequest(resolved)) return;
   const res = recordOf(resolved);
   const req = recordOf(attemptRequest);
   const model = recordOf(res?.['model']);
@@ -106,7 +112,7 @@ export function wiretapEmitAttempt(resolved: unknown, attemptRequest: unknown): 
 }
 
 export function wiretapEmitRunEvent(event: unknown, modelOrResolved?: unknown): void {
-  if (addon === undefined) return;
+  if (addon === undefined || isSideRequest(modelOrResolved)) return;
   const ev = recordOf(event);
   const type = ev?.['type'];
   if (type === 'llm.delta.part' || type === 'llm.streaming.part') {

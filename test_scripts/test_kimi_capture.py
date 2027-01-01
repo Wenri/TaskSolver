@@ -63,10 +63,11 @@ def prompts_of(request: JSONObject) -> list[str]:
 
 
 class LoopbackModel:
-    """OpenAI chat completions on 127.0.0.1: every request gets ANSWER, then USAGE."""
+    """OpenAI chat completions on 127.0.0.1: every turn gets ANSWER, then USAGE."""
 
     def __init__(self) -> None:
         self.requests: list[JSONObject] = []
+        self.predictions = 0
         self.paths: list[str] = []
         owner = self
 
@@ -94,6 +95,13 @@ class LoopbackModel:
         self.server.server_close()
         self.thread.join(timeout=5)
 
+    @staticmethod
+    def prompt_prediction_request(request: JSONObject) -> bool:
+        """Kimi Code's shell-mode prompt-prediction side request (2.12.0+): structured ``next_prompt_prediction``."""
+        reply = json_object(request.get("response_format") or {})
+        schema = json_object(reply.get("json_schema") or {})
+        return reply.get("type") == "json_schema" and schema.get("name") == "next_prompt_prediction"
+
     def respond(self, handler: BaseHTTPRequestHandler) -> None:
         self.paths.append(f"POST {handler.path}")
         length = int(handler.headers.get("Content-Length") or 0)
@@ -101,11 +109,16 @@ class LoopbackModel:
         if not handler.path.endswith("/chat/completions"):
             self.send(handler, 404, b"{}", "application/json")
             return
-        self.requests.append(body)
+        if self.prompt_prediction_request(body):
+            self.predictions += 1
+            text = '{"show":"no","message":""}'
+        else:
+            self.requests.append(body)
+            text = ANSWER
         if body.get("stream") is not True:
             message: dict[str, object] = {
                 "id": "chatcmpl-loopback", "object": "chat.completion", "created": 0, "model": MODEL,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": ANSWER},
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                              "finish_reason": "stop"}],
                 "usage": USAGE}
             self.send(handler, 200, json.dumps(message).encode(), "application/json")
@@ -113,7 +126,7 @@ class LoopbackModel:
         chunk: dict[str, object] = {"id": "chatcmpl-loopback", "object": "chat.completion.chunk",
                                     "created": 0, "model": MODEL}
         deltas: tuple[dict[str, str], ...] = (
-            {"role": "assistant", "content": ""}, {"content": ANSWER[:9]}, {"content": ANSWER[9:]}, {})
+            {"role": "assistant", "content": ""}, {"content": text[:9]}, {"content": text[9:]}, {})
         events = [chunk | {"choices": [{"index": 0, "delta": delta, "finish_reason": "stop" if not delta else None}]}
                   for delta in deltas]
         no_choices: list[object] = []

@@ -84,7 +84,7 @@ env:
   # runtime without its payload, either of Bun's layouts) and --natives (the private Bun entry
   # points the split runtime calls; cff1dfca first knew Claude Code 2.1.331's). Keep it at
   # flake.lock's patchnar, which builds the Nix package's Claude runtime.
-  PATCHNAR_REF: 3ac861b3797c82ff616cb87a6adb71dfa721fd17
+  PATCHNAR_REF: f295a78a95d352020bbc005787af97fc3c34ae11
 
 jobs:
   check:

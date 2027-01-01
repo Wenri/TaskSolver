@@ -10,6 +10,19 @@ export type {
   AgentTaskStatus,
 } from './types';
 
+export const PARTIAL_OUTPUT_NOTICE =
+  '[partial output] The subagent did not finish this run. Below is the text it wrote before it ended; it is incomplete and unverified.';
+
+export const SESSION_CLOSED_REASON = 'Session closed';
+
+/** Stop reason for a host that ends its tasks because it is closing the session. */
+export class SessionClosedError extends Error {
+  constructor() {
+    super(SESSION_CLOSED_REASON);
+    this.name = 'SessionClosedError';
+  }
+}
+
 export interface AgentTaskOutputSnapshot {
   readonly outputPath?: string;
   readonly outputSizeBytes: number;
@@ -37,6 +50,7 @@ export interface AgentTaskIncrementalOutput {
   readonly oldEndBytes: number;
   readonly newStartBytes: number;
   readonly cursorBytes: number;
+  readonly firstContext?: { readonly startBytes: number; readonly text: string };
   readonly oldOutput: string;
   readonly newOutput: string;
   readonly newOutputBytes: number;
@@ -73,7 +87,7 @@ export interface IAgentTaskService {
     oldLines?: number,
   ): Promise<AgentTaskIncrementalOutput | undefined>;
   detach(taskId: string, text?: string): AgentTaskInfo | undefined;
-  stop(taskId: string, reason?: string): Promise<AgentTaskInfo | undefined>;
+  stop(taskId: string, reason?: string | SessionClosedError): Promise<AgentTaskInfo | undefined>;
   stopByUser(taskId: string): Promise<AgentTaskInfo | undefined>;
   wait(
     taskId: string,

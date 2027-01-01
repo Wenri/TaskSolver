@@ -169,7 +169,7 @@ class BuildPyNative(build_py):
         #    pnpm 10). The vis-web asset is stubbed — it only feeds `kimi vis` — so the
         #    vite/tailwind prebuild is skipped; invoking tsdown directly (not `pnpm run build`)
         #    also skips the darwin/win32 native-asset copy and the dist-web check, neither of
-        #    which the linked Linux CLI needs. tsdown produces dist/main.mjs, the whole CLI:
+        #    which the linked Linux CLI needs. tsdown produces dist/{main,app}.mjs, the whole CLI:
         #    since 2.10.0 its session index is node:sqlite in an eval'd worker, with no sibling
         #    worker file (2.10.0 removed full-text search and its search worker).
         #    Idempotent: pnpm/tsdown no-op when nothing changed.
@@ -209,6 +209,7 @@ class BuildPyNative(build_py):
             (os.path.join(root, "antigravity", "vendor", "agy"),            "pyagy", "agy",            False),
             (os.path.join(root, "codex", "vendor", "codex-rs", "target", "release", "codex"), "pycodex", "codex", True),  # what debug info remains (_build_codex omits codex's own)
             (os.path.join(root, "kimi", "vendor", "kimi-code", "apps", "kimi-code", "dist", "main.mjs"), "pykimi", "main.mjs", False),
+            (os.path.join(root, "kimi", "vendor", "kimi-code", "apps", "kimi-code", "dist", "app.mjs"), "pykimi", "app.mjs", False),
             (os.path.join(root, "kimi", "native", "build", "wirecap_node.node"), "pykimi", "wirecap_node.node", False),
         ]
 

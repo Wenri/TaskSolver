@@ -18,6 +18,7 @@ interface TuiInternals {
   syncRuntimeState(session: unknown): Promise<void>;
   createNewSession(): Promise<void>;
   handleUserInput(text: string): void;
+  applyLanguage: KimiTUI['applyLanguage'];
   toggleToolOutputExpansion(): void;
   persistInputHistory(text: string): Promise<void>;
 }
@@ -86,6 +87,7 @@ function fakeSession(id: string, overrides: Record<string, unknown>): FakeSessio
       return () => listeners.delete(listener);
     },
     prompt: vi.fn(async (_input: unknown, _options?: unknown) => {}),
+    predictNextPrompt: vi.fn(async () => null),
     getStatus: async () => ({
       model: 'k2',
       thinkingEffort: 'off',
@@ -118,7 +120,7 @@ function fakeSession(id: string, overrides: Record<string, unknown>): FakeSessio
 
 function fakeHarness(createSession: () => FakeSession) {
   return {
-    getConfig: async () => ({ models: { k2: { model: 'moonshot-v1', maxContextSize: 100 } } }),
+    getConfig: async () => ({ models: { k2: { model: 'moonshot-v1', maxContextSize: 100 } }, promptPrediction: { enabled: false } }),
     resolveSessionEnvironment: async () => ({ environmentId: 'local', cwd: undefined }),
     resolveWorkLocation: async (cwd: string) => ({ cwd, projectRoot: cwd, isGitRepo: true }),
     getWorkspaceAdditionalDirs: async () => [],

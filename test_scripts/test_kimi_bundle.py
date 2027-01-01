@@ -31,6 +31,7 @@ NODE: Final = shutil.which("node")
 DIST: Final = ROOT / "kimi/vendor/kimi-code/apps/kimi-code/dist"
 ARTIFACTS: Final = {
     "main.mjs": DIST / "main.mjs",
+    "app.mjs": DIST / "app.mjs",
     "wirecap_node.node": ROOT / "kimi/native/build/wirecap_node.node",
 }
 
@@ -133,7 +134,7 @@ def main() -> None:
             flush=True,
         )
         assert version_ok
-    print("PASS: 4 offline package-artifact checks")
+    print("PASS: 5 offline package-artifact checks")
 
 
 if __name__ == "__main__":

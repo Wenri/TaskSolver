@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, type App } from 'vue';
+import planUsageCardSource from '../../src/renderer/components/settings/PlanUsageCard.vue?raw';
+import usageMeterSource from '../../src/renderer/features/settings/ui/UsageMeter.vue?raw';
 import {
   createKimiToast,
   initClientApi,
@@ -8,10 +10,10 @@ import {
   resetKimiClientDeps,
   setKimiClientDeps,
   startKimiClient,
-} from '@moonshot-ai/app-client/client';
-import { AppToasts } from '@moonshot-ai/app-components';
-import { authStore, clientPinia } from '@moonshot-ai/app-client/stores';
-import { createFakeKimiWebApi } from '@moonshot-ai/app-client/testing';
+} from '../../src/renderer/client/client';
+import { AppToasts } from '../../src/renderer/features';
+import { authStore, clientPinia } from '../../src/renderer/client/stores';
+import { createFakeKimiWebApi } from '../../src/renderer/client/testing';
 import type {
   KimiWebApi,
   ManagedQuotaResult,
@@ -21,7 +23,7 @@ import type {
   QuotaResetCardUseResult,
 } from '../../src/renderer/api/types';
 
-vi.mock('@moonshot-ai/app-markdown', () => ({
+vi.mock('../../src/renderer/markdown', () => ({
   Markdown: defineComponent({ render: () => h('div') }),
   HistoryImageCacheKey: Symbol('HistoryImageCache'),
   createHistoryImageCache: () => ({}),
@@ -82,9 +84,9 @@ interface MountOptions {
 async function mountAccountSettings(options: MountOptions = {}): Promise<{
   onFetchUsage: ReturnType<typeof vi.fn<() => Promise<ManagedQuotaResult>>>;
 }> {
-  const { IconResolverKey } = await import('@moonshot-ai/app-ui');
-  const { KimiI18nKey } = await import('@moonshot-ai/app-i18n');
-  const { default: i18n } = await import('../../src/renderer/i18n');
+  const { IconResolverKey } = await import('../../src/renderer/ui');
+  const { KimiI18nKey } = await import('../../src/renderer/i18n');
+  const { default: i18n } = await import('../../src/renderer/locale');
   const { default: SettingsDialog } = await import(
     '../../src/renderer/components/settings/SettingsDialog.vue'
   );
@@ -446,5 +448,84 @@ describe('Quota reset cards in Settings › Account', () => {
     expect(document.querySelector('.qr-confirm-submit')).toBeNull();
     expect(document.querySelector('.qr-no-quota-ack')).toBeNull();
     expect(document.body.textContent).toContain('当前暂时无法使用');
+  });
+});
+
+describe('Plan usage meters in Settings › Account', () => {
+  const layoutStyles = document.createElement('style');
+
+  beforeAll(() => {
+    layoutStyles.textContent = [usageMeterSource, planUsageCardSource]
+      .flatMap((source) =>
+        Array.from(source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1]),
+      )
+      .join('\n');
+    document.head.append(layoutStyles);
+  });
+
+  afterAll(() => {
+    layoutStyles.remove();
+  });
+
+  it('right-aligns every plan usage and booster meter value in a fixed 120px column', async () => {
+    await mountAccountSettings({
+      onFetchUsage: async () => ({
+        kind: 'ok',
+        quota: {
+          usages: {
+            limit5h: { usedRatio: 0.42 },
+            monthTotal: { usedRatio: 0.3 },
+            monthCode: { usedRatio: 0.1 },
+          },
+          extraUsage: {
+            balanceCents: 5000,
+            totalCents: 10000,
+            monthlyChargeLimitEnabled: true,
+            monthlyChargeLimitCents: 10000,
+            monthlyUsedCents: 1200,
+            currency: 'CNY',
+          },
+        },
+      }),
+    });
+
+    const meterValues = [...document.querySelectorAll<HTMLElement>('[role="progressbar"]')].map(
+      (bar) => bar.nextElementSibling as HTMLElement,
+    );
+    expect(meterValues.map((el) => el.textContent)).toEqual(['已使用 42%', '已使用 30%', '¥12.00 / ¥100.00']);
+
+    const boosterValues = [...document.querySelectorAll<HTMLElement>('.pu-value')];
+    expect(boosterValues.map((el) => el.textContent?.trim())).toEqual(['¥100.00', '¥50.00']);
+
+    for (const value of meterValues) {
+      const style = getComputedStyle(value);
+      expect(style.width).toBe('120px');
+      expect(style.textAlign).toBe('right');
+    }
+  });
+
+  it('keeps a single usage bar on the accent color at 90% usage', async () => {
+    await mountAccountSettings({
+      onFetchUsage: async () => ({
+        kind: 'ok',
+        quota: { usages: { limit5h: { usedRatio: 0.9 } }, extraUsage: null },
+      }),
+    });
+
+    const bar = document.querySelector<HTMLElement>('[role="progressbar"][aria-label="5 小时限额"]')!;
+    expect(bar.getAttribute('aria-valuenow')).toBe('90');
+    const segments = [...bar.querySelectorAll<HTMLElement>('span[style]')];
+    expect(segments).toHaveLength(1);
+    expect(segments[0]!.style.width).toBe('90%');
+
+    const backgrounds = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .filter(
+        (rule): rule is CSSStyleRule =>
+          rule instanceof CSSStyleRule && segments[0]!.matches(rule.selectorText),
+      )
+      .map((rule) => rule.style.getPropertyValue('background') || rule.style.getPropertyValue('background-color'))
+      .filter((value) => value !== '');
+    expect(backgrounds.at(-1)).toBe('var(--color-accent)');
   });
 });

@@ -1,4 +1,4 @@
-import { serializeMention } from '@moonshot-ai/app-composer/model';
+import { serializeMention } from '../editor/model';
 
 export type InternalSettingsTab = 'account' | 'general' | 'providers' | 'shortcuts' | 'lab';
 export type InternalPluginsView = 'marketplace' | 'installed';

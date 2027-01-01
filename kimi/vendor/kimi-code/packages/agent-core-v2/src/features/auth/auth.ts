@@ -1,4 +1,4 @@
-import { apiKeyEnvMissingMessage } from '@moonshot-ai/kimi-code-account/provider-credential';
+import { apiKeyEnvMissingMessage } from '#/features/providerCatalog/config/provider-credential';
 import type {
   AuthManagedUsageResult,
   AuthManagedUserInfoResult,
@@ -11,7 +11,6 @@ import type {
   KimiOAuthTokenRef,
   KimiOAuthWorkspaceOptions,
   KimiOAuthWorkspaceSwitchResult,
-  KimiRegion,
   KimiTokenIdentity,
   ManagedAccountProfileResult,
   ManagedQuotaResetCardEligibilityResult,
@@ -20,10 +19,10 @@ import type {
   ManagedWorkspacesResult,
   WorkspaceTarget,
 } from '@moonshot-ai/kimi-code-account';
+import type { KimiRegion } from '#/features/serviceRegion/profile';
 import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiation';
 import type { Event } from '#/_base/event';
 import { Error2 } from '#/_base/errors/errors';
-import type { TelemetryIdentity } from '#/app/telemetry/context';
 
 import { CONFIG_INVALID_ERROR_CODE } from '#/features/providerCatalog/catalog/errors';
 import type { OAuthRef } from '#/features/providerCatalog/catalog/provider/provider';
@@ -56,6 +55,7 @@ export interface OAuthQuotaResetCardsListOptions extends OAuthQuotaResetCardsOpt
 export interface AuthStatus {
   readonly loggedIn: boolean;
   readonly provider?: string;
+  readonly revoked?: boolean;
 }
 
 export interface OAuthLoginOptions {
@@ -100,7 +100,7 @@ export interface IOAuthService {
   ): Promise<OAuthQuotaResetCardUseResult>;
   resolveTokenProvider(provider: string, oauthRef?: OAuthRef): BearerTokenProvider | undefined;
   getCachedAccessToken(provider: string, oauthRef?: OAuthRef): Promise<string | undefined>;
-  getTelemetryIdentity(provider?: string, waitForResolution?: boolean): Promise<TelemetryIdentity | null>;
+  resolveIdentity(provider?: string, waitForResolution?: boolean): Promise<KimiTokenIdentity | null>;
   getRegion(): KimiRegion;
   getRegionAsync(): Promise<KimiRegion>;
 }
@@ -117,6 +117,10 @@ export interface IOAuthToolkit {
     providerName?: string,
     oauthRef?: KimiOAuthTokenRef,
   ): Promise<string | undefined>;
+  getTokenStateKind(
+    providerName?: string,
+    oauthRef?: KimiOAuthTokenRef,
+  ): Promise<'valid' | 'revoked' | 'missing'>;
   getCachedIdentity(
     providerName?: string,
     oauthRef?: KimiOAuthTokenRef,

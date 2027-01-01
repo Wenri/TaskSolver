@@ -2,6 +2,16 @@ import type { IWaitUntil } from '#/_base/event';
 import type { HookDefConfig } from '#/features/externalHooks/hookConfig';
 import type { McpServerConfig } from '#/mcpCore/config-schema';
 
+import type {
+  PluginContributedPage,
+  PluginContributedPanel,
+  PluginContributedSessionCard,
+  PluginTrustLevel,
+  PluginUiManifest,
+  PluginUiPermissions,
+  PluginUiSetting,
+} from './uiContract';
+
 export type PluginDiagnosticSeverity = 'error' | 'warn' | 'info';
 
 export interface PluginDiagnostic {
@@ -23,6 +33,11 @@ export interface PluginAgentRoot {
   readonly source: 'plugin';
 }
 
+export interface PluginStaticAgentInfo {
+  readonly name: string;
+  readonly description: string;
+}
+
 export interface PluginInterfaceOverride {
   readonly displayName?: string;
   readonly description?: string;
@@ -35,14 +50,38 @@ export interface PluginInterface {
   readonly longDescription?: string;
   readonly developerName?: string;
   readonly websiteURL?: string;
+  readonly iconUrl?: string;
   readonly defaultLocale?: string;
   readonly locales?: string;
   readonly mcpOverrides?: Readonly<Record<string, PluginInterfaceOverride>>;
   readonly skillOverrides?: Readonly<Record<string, PluginInterfaceOverride>>;
 }
 
+export interface PluginUiSettingLocaleOverride {
+  readonly title?: string;
+  readonly description?: string;
+}
+
+export interface PluginUiLocaleOverrides {
+  readonly pages?: Readonly<Record<string, string>>;
+  readonly panels?: Readonly<Record<string, string>>;
+  readonly sessionCards?: Readonly<Record<string, string>>;
+  readonly marketplaces?: Readonly<Record<string, string>>;
+  readonly settings?: Readonly<Record<string, PluginUiSettingLocaleOverride>>;
+}
+
+export interface PluginLocaleEntry extends PluginInterface {
+  readonly description?: string;
+  readonly ui?: PluginUiLocaleOverrides;
+  readonly messages?: Readonly<Record<string, unknown>>;
+}
+
 export interface PluginManifest {
+  readonly id?: string;
   readonly name: string;
+  readonly displayName?: string;
+  readonly icon?: string;
+  readonly apiVersion?: number;
   readonly version?: string;
   readonly description?: string;
   readonly keywords?: readonly string[];
@@ -54,11 +93,46 @@ export interface PluginManifest {
   readonly agents?: readonly string[];
   readonly sessionStart?: PluginSessionStart;
   readonly mcpServers?: Readonly<Record<string, McpServerConfig>>;
+  readonly backend?: PluginBackendConfig;
   readonly hooks?: readonly HookDefConfig[];
   readonly commands?: readonly PluginCommandEntry[];
   readonly interface?: PluginInterface;
   readonly skillInstructions?: string;
   readonly systemPrompt?: string;
+  readonly main?: string;
+  readonly activationEvents?: readonly string[];
+  readonly pages?: readonly PluginContributedPage[];
+  readonly panels?: readonly PluginContributedPanel[];
+  readonly sessionCards?: readonly PluginContributedSessionCard[];
+  readonly settings?: readonly PluginUiSetting[];
+  readonly permissions?: PluginUiPermissions;
+  readonly trustLevel?: PluginTrustLevel;
+  readonly ui?: PluginUiManifest;
+}
+
+export interface PluginBackendConfig {
+  readonly entry: string;
+  readonly resolvedEntry: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface PluginBackendInfo {
+  readonly entry: string;
+  readonly enabled: boolean;
+  readonly envKeys?: readonly string[];
+}
+
+export interface PluginBackendRuntimeEntry {
+  readonly pluginId: string;
+  readonly pluginRoot: string;
+  readonly entry: string;
+  readonly resolvedEntry: string;
+  readonly enabled: boolean;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly managed?: boolean;
 }
 
 export interface PluginMcpServerState {
@@ -79,9 +153,25 @@ export interface PluginSkillRecord extends PluginSkillInfo {
   readonly overrideKey: string;
 }
 
+export interface PluginPreviewTarget {
+  readonly id: string;
+  readonly displayName: string;
+  readonly version?: string;
+  readonly description?: string;
+  readonly icon?: string;
+  readonly hookCount: number;
+  readonly hasBackend?: boolean;
+}
+
 export interface PluginCapabilities {
+  readonly target?: PluginPreviewTarget;
   readonly skills: readonly PluginSkillInfo[];
   readonly mcpServers: readonly PluginMcpServerInfo[];
+  readonly hooks?: readonly HookDefConfig[];
+  readonly backend?: PluginBackendInfo;
+  readonly staticAgents?: readonly PluginStaticAgentInfo[];
+  readonly trustLevel?: PluginTrustLevel;
+  readonly ui?: PluginUiManifest;
 }
 
 export interface PluginMcpServerInfo {
@@ -105,6 +195,7 @@ export interface PluginMcpServerEntry {
   readonly config: McpServerConfig;
   readonly pluginId: string;
   readonly serverName: string;
+  readonly description?: string;
   readonly managed?: boolean;
 }
 
@@ -156,15 +247,18 @@ export interface PluginRecord {
   readonly state: PluginState;
   readonly installedAt: string;
   readonly updatedAt?: string;
+  readonly installedContentHash?: string;
+  readonly locallyModified?: boolean;
   readonly originalSource?: string;
   readonly capabilities?: PluginCapabilityState;
   readonly github?: PluginGithubMetadata;
   readonly git?: PluginGitMetadata;
   readonly skillInstructions?: string;
   readonly skills?: readonly PluginSkillRecord[];
+  readonly staticAgents?: readonly PluginStaticAgentInfo[];
   readonly skillCount: number;
   readonly manifest?: PluginManifest;
-  readonly interfaceLocales?: Readonly<Record<string, PluginInterface>>;
+  readonly interfaceLocales?: Readonly<Record<string, PluginLocaleEntry>>;
   readonly manifestKind?: PluginManifestKind;
   readonly manifestPath?: string;
   readonly shadowedManifestPath?: string;
@@ -187,13 +281,22 @@ export interface PluginSummary {
   readonly enabledMcpServerCount: number;
   readonly hookCount: number;
   readonly commandCount: number;
+  readonly hasBackend?: boolean;
   readonly hasErrors: boolean;
+  readonly diagnostics?: readonly PluginDiagnostic[];
   readonly source: PluginSource;
   readonly origin: PluginOrigin;
   readonly catalogId?: string;
   readonly installedAt: string;
+  readonly updatedAt?: string;
+  readonly locallyModified?: boolean;
   readonly originalSource?: string;
   readonly github?: PluginGithubMetadata;
+  readonly staticAgents?: readonly PluginStaticAgentInfo[];
+  readonly icon?: string;
+  readonly trustLevel?: PluginTrustLevel;
+  readonly ui?: PluginUiManifest;
+  readonly interfaceLocales?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
 export interface PluginInfo extends PluginSummary, PluginCapabilities {
@@ -240,6 +343,14 @@ export interface PluginUpdateStatus {
   readonly latest: PluginGithubRef;
   readonly displayVersion: string;
   readonly updateAvailable: boolean;
+}
+
+export interface ExportedPluginPackage {
+  readonly pluginId: string;
+  readonly version: string;
+  readonly fileName: string;
+  readonly zipBase64: string;
+  readonly sizeBytes: number;
 }
 
 export const PLUGIN_NAME_REGEX = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:@[A-Za-z0-9_-]+)?$/;

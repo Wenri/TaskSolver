@@ -121,7 +121,7 @@ _KIMI_HOOKS: Final = (
         Hook(r"(?P<indent>\s*)this\.observer\.recordAttempt\(this, (?P<attempt>\w+), info\.appliedRecoveries\);",
              "{indent}wiretapEmitAttempt(this.context, {attempt});"),
         Hook(r"(?P<indent>\s*)this\.observer\.reportEvent\(this, (?P<event>\w+), this\.infiniteRetry\);",
-             "{indent}wiretapEmitRunEvent({event}, this.context.model.spec.name);"),
+             "{indent}wiretapEmitRunEvent({event}, this.context);"),
     ),
     (
         Hook(r"import \{ AgentLoopRequestObserver \} from '\./requestObservation';",

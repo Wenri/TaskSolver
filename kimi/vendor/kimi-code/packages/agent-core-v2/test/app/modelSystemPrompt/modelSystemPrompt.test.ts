@@ -19,7 +19,7 @@ import {
 } from '#/app/modelSystemPrompt/modelSystemPrompt';
 import { ModelSystemPromptService } from '#/app/modelSystemPrompt/modelSystemPromptService';
 import { ITelemetryService } from '#/app/telemetry/telemetry';
-import { IOAuthService, type OAuthIdentityChange } from '#/features/auth/auth';
+import { IOAuthService, IOAuthToolkit, type OAuthIdentityChange } from '#/features/auth/auth';
 import type { Model } from '#/features/providerCatalog/catalog/model/catalog';
 import { IProviderCatalogService } from '#/features/providerCatalog/catalog/providerCatalogService';
 
@@ -137,6 +137,7 @@ describe('ModelSystemPromptService', () => {
           getRegion: () => 'global',
           resolveTokenProvider: () => ({ getAccessToken: async () => 'tok' }),
         });
+        reg.definePartialInstance(IOAuthToolkit, {});
         reg.definePartialInstance(IProviderCatalogService, {
           ready: Promise.resolve(),
           getProviderConfig: (name: string) =>
@@ -203,31 +204,45 @@ describe('ModelSystemPromptService', () => {
   });
 
   it('warns when skipping invalid rules and keeps previous rules when an update has a malformed rules field', async () => {
-    services.clientConfig(MODEL_SYSTEM_PROMPT_CONFIG_NAME, {
-      version: 3,
-      rules: [{ platform: 'kimi_code_cli', models: 'bad', system_prompt: 'drop' }, rule()],
-    });
-    const startup = services.holdNext('client-configs');
-    const service = create();
-    const first = service.resolveForModel(managedModel);
-    await startup.reached();
-    services.clientConfig(MODEL_SYSTEM_PROMPT_CONFIG_NAME, { rules: 'nope' });
-    startup.release();
+    vi.useFakeTimers();
+    try {
+      services.clientConfig(MODEL_SYSTEM_PROMPT_CONFIG_NAME, {
+        version: 3,
+        rules: [{ platform: 'kimi_code_cli', models: 'bad', system_prompt: 'drop' }, rule()],
+      });
+      const startup = services.holdNext('client-configs');
+      const service = create();
+      const first = service.resolveForModel(managedModel);
+      await startup.reached();
+      services.clientConfig(MODEL_SYSTEM_PROMPT_CONFIG_NAME, { rules: 'nope' });
+      startup.release();
 
-    await expect(first).resolves.toEqual({
-      systemPrompt: 'cloud',
-      configVersion: 3,
-    });
-    expect(warn).toHaveBeenCalledWith('skipped invalid model_system_prompt rules', { count: 1 });
+      await expect(first).resolves.toEqual({
+        systemPrompt: 'cloud',
+        configVersion: 3,
+      });
+      expect(warn).toHaveBeenCalledWith('skipped invalid model_system_prompt rules', { count: 1 });
 
-    await vi.waitFor(() => {
-      expect(
-        telemetry.filter((entry) => entry.event === 'client_config_refresh').map((entry) => entry.properties),
-      ).toContainEqual(expect.objectContaining({ name: MODEL_SYSTEM_PROMPT_CONFIG_NAME, outcome: 'invalid_schema' }));
-    });
-    await expect(service.resolveForModel(managedModel)).resolves.toEqual({
-      systemPrompt: 'cloud',
-      configVersion: 3,
-    });
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      await service.resolveForModel(managedModel);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(services.requests('client-configs')).toHaveLength(1);
+
+      await expect(service.resolveForModel(managedModel)).resolves.toEqual({
+        systemPrompt: 'cloud',
+        configVersion: 3,
+      });
+      await vi.waitFor(() => {
+        expect(
+          telemetry.filter((entry) => entry.event === 'client_config_refresh').map((entry) => entry.properties),
+        ).toContainEqual(expect.objectContaining({ name: MODEL_SYSTEM_PROMPT_CONFIG_NAME, outcome: 'invalid_schema' }));
+      });
+      await expect(service.resolveForModel(managedModel)).resolves.toEqual({
+        systemPrompt: 'cloud',
+        configVersion: 3,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

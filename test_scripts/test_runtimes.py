@@ -464,7 +464,7 @@ class HookTests(unittest.TestCase):
         )
         self.assertEqual(
             lines[lines.index("    this.observer.reportEvent(this, event, this.infiniteRetry);") + 1],
-            "    wiretapEmitRunEvent(event, this.context.model.spec.name);",
+            "    wiretapEmitRunEvent(event, this.context);",
         )
         self.assertIsNone(runtimes.apply_hooks(runtimes._KIMI_HOOKS[0], hooked))
 

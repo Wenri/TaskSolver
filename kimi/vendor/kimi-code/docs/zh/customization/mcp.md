@@ -60,6 +60,7 @@
 | `deferred` | `boolean` | 全部 | 设为 `false` 让工具直接进入顶层列表；缺省取全局 `default_deferred`，默认按需加载，见 [按需加载工具](#按需加载工具) |
 | `startupTimeoutMs` | `number` | 全部 | 连接超时，范围 `1` 到 `2147483647` 毫秒，默认 `30000` |
 | `toolTimeoutMs` | `number` | 全部 | 单次工具调用超时，范围 `1` 到 `2147483647` 毫秒 |
+| `trustReadOnlyHint` | `boolean` | 全部 | [工具审批复核](../configuration/config-files.md#auto-review)时信任该 server 的只读声明，默认 `false` |
 | `enabledTools` | `string[]` | 全部 | 工具白名单 |
 | `disabledTools` | `string[]` | 全部 | 工具黑名单 |
 
@@ -68,6 +69,12 @@ Plugins 也可以在 manifest 中声明 MCP servers，默认启用，详见 [Plu
 ::: warning 注意
 项目级 `.kimi-code/mcp.json` 中的 stdio 条目会在会话启动时执行命令，只在你信任的仓库里启用。
 :::
+
+### 信任工具的只读声明
+
+如果你信任某个 server 对工具的分类，可以在 `~/.kimi-code/mcp.json` 的对应条目中设置 `"trustReadOnlyHint": true`。只有当 server 也为工具声明了 `annotations.readOnlyHint: true`，且调用未命中显式权限规则时，Kimi Code 才会跳过模型复核。此设置不改变 "Always Ask" 模式的行为。
+
+只有用户级或组织受管的完整 server 配置可以启用此设置。项目或插件即使使用同一个 server 名称，也不能自行获得信任。启用前请核对工具的所有参数，例如截图工具收到文件名后可能会写入本地文件。
 
 ### 认证与 OAuth 授权
 
@@ -79,7 +86,7 @@ Agent 调用 MCP 授权工具并获准执行后，仍需在服务商网页确认
 
 项目级 `mcp.json` 可以执行本地命令，因此只在受信任的工作区启用：
 
-- **交互式会话**：发现未信任项目的 MCP server 时，终端会列出传输方式和启动目标。核对命令、参数或远程 URL 后选择 `Trust and continue` 启用；选择 `Exit` 则退出且不启用。
+- **交互式会话**：发现未信任工作区的 MCP server 时，终端会列出传输方式和启动目标。核对命令、参数或远程 URL 后选择 `Trust and continue` 启用；选择 `Exit` 则退出且不启用。
 - **无头运行**：CI 中的 `kimi -p` 等场景无法弹窗确认，未信任工作区的项目级 server 默认禁用。可将 [`KIMI_CODE_TRUST_WORKSPACE`](../configuration/env-vars.md#运行时开关) 设为 `1` 信任当前进程，或在 `config.toml` 中设置 [`[workspace] require_trust = false`](../configuration/config-files.md#workspace-trust) 全局关闭检查；后者仅在所有工作区均可信时使用。
 
 ## 连接、超时与重连
@@ -214,7 +221,7 @@ MCP 工具返回的内容按三类规则处理：**文本与结构化数据**直
 ### 媒体与文件附件
 
 - **原件保存**：因格式或大小限制无法直接交付的附件会保存到会话媒体存储。图片、音频和视频即使能原样交付也会保留原件，避免后续供应商协议转换或历史精简将其省略，且不受图片缓存淘汰影响。
-- **读取方式**：原件提供绝对路径和稳定的 `kimi-file://` 引用，Agent 把引用作为 `path` 传给 `Read` 或 `ReadMediaFile` 即可读取，不依赖工作区文件系统，分页续读和 fork 后的会话同样有效。
+- **读取方式**：原件提供绝对路径和稳定的 `kimi-file://` 引用，Agent 把引用作为 `path` 传给 `Read` 即可读取，不依赖工作区文件系统，分页续读和 fork 后的会话同样有效。
 - **格式处理**：CSV、HTML、JSON 和普通 SVG 使用可读取的扩展名；`Read` 无法打开的二进制格式会在报错中给出本地路径，供能访问该文件系统的外部转换工具使用。
 - **图片复用**：供应商支持图片上传和文件引用时，新返回的 MCP 图片在首次上传后可供后续模型请求复用。
 

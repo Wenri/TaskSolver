@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { serializeMention } from '@moonshot-ai/app-composer/model';
+import { serializeMention } from '../../src/renderer/editor/model';
 import {
   newSessionComposerText,
   parseInternalPage,

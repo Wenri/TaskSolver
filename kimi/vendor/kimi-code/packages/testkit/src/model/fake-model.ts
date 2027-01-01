@@ -1,12 +1,14 @@
+import { conversationOf } from '#/model/acceptance/anthropic';
 import { FakeModelClosedError, FakeModelVerificationError, TestkitError } from '#/errors';
 import { TIMEOUTS } from '#/fixtures/timeouts';
 import { deferred } from '#/fixtures/wait';
+import { pairingMessage, refusesPairing } from '#/model/acceptance/pairing';
 import { SentReplies } from '#/model/acceptance/sent';
-import { callProblems, messageProblems } from '#/model/checks';
+import { callProblems, messageFindings } from '#/model/checks';
 import { byteSplitter, validateChunking, type ChunkingOptions } from '#/model/chunking';
 import { resolveUsage } from '#/model/emission';
 import { createFetchTransport } from '#/model/fetch-transport';
-import { HoldRegistry, type Hold } from '#/model/holds';
+import { HoldRegistry, type Hold, type HoldTimeout } from '#/model/holds';
 import { serveHttp, type HttpEndpoint } from '#/model/http-transport';
 import { builtInLaneOf, LaneState, promptCacheRoleOf, subagentStepOf, type BuiltInLaneName, type Lane, type LaneMatcher, type RoleOf } from '#/model/lanes';
 import { play, type Playback, type PlaybackSink } from '#/model/playback';
@@ -14,10 +16,11 @@ import { PromptCacheLedger, type CacheBreakOptions, type PromptCacheEntry, type 
 import type { EncodeContext, ProtocolCodec } from '#/model/protocols/codec';
 import { codecForPath } from '#/model/protocols/registry';
 import { factsOf, RecordedRequest, type RequestFacts } from '#/model/record';
-import { held, say } from '#/model/steps';
+import { held, httpError, say, type HttpErrorOptions } from '#/model/steps';
 import type { IncomingRequest } from '#/model/transport';
 import { fileObjectOf, uploadFactsOf, type FileHandlers, type FileReply, type FileUpload } from '#/model/uploads';
-import type { ErrorSpec, ModelRequest, ReplyStep, ScriptedStep, Step, WaitOptions } from '#/model/types';
+import type { ErrorSpec, ErrorStep, ModelRequest, ReplyStep, RequestView, ScriptedStep, Step, WaitOptions } from '#/model/types';
+import type { ModelChecks } from '#/model/verification';
 import { waitForModelEvent } from '#/model/wait';
 
 export interface FakeModelOptions {
@@ -32,9 +35,24 @@ export interface FakeModelOptions {
   readonly checkCalls?: boolean;
   readonly checkPromptCache?: boolean;
   readonly requirePromptCacheKey?: boolean;
+  readonly checkFileReferences?: boolean;
   readonly reportCachedTokens?: boolean;
+  readonly spacedArguments?: boolean;
+  readonly serviceStreams?: boolean;
   readonly sideReply?: string;
   readonly roleOf?: RoleOf;
+}
+
+export interface RefusalOptions extends HttpErrorOptions {
+  readonly status?: number;
+  readonly message: string;
+}
+
+interface Refusal {
+  readonly reason: string;
+  readonly matches: LaneMatcher;
+  readonly step: ErrorStep;
+  count: number;
 }
 
 export type RequestTarget = number | ((request: ModelRequest) => boolean);
@@ -49,7 +67,9 @@ export interface FakeModel {
   scriptFor(firstUserTextIncludes: string, ...steps: readonly Step[]): Lane;
   lane(name: string): Lane;
   route(name: string, match: LaneMatcher): Lane;
+  refuseWhile(reason: string, matches: LaneMatcher, error: RefusalOptions): void;
   hold(name: string): Hold;
+  holdTimeout(error: unknown): HoldTimeout | undefined;
   requests(lane?: string): readonly ModelRequest[];
   request(index: number): ModelRequest;
   waitForRequest(target: RequestTarget, options?: WaitOptions): Promise<ModelRequest>;
@@ -69,15 +89,29 @@ export interface FakeModel {
   close(): Promise<void>;
 }
 
-export function createFakeModel(options: FakeModelOptions = {}): FakeModel {
-  return new FakeModelImpl(options);
+const verifiedModels = new WeakSet<FakeModel>();
+
+export function verifyModelOnce(model: FakeModel): void {
+  if (verifiedModels.has(model)) return;
+  verifiedModels.add(model);
+  model.verify();
 }
 
-export async function startFakeModel(options: FakeModelOptions = {}): Promise<FakeModel> {
-  const model = createFakeModel(options);
-  await model.listen();
-  return model;
+export function modelFactories(checks: () => ModelChecks | undefined = () => undefined) {
+  function createFakeModel(options: FakeModelOptions = {}): FakeModel {
+    return new FakeModelImpl(options, checks);
+  }
+
+  async function startFakeModel(options?: FakeModelOptions): Promise<FakeModel> {
+    const model = createFakeModel(options);
+    await model.listen();
+    return model;
+  }
+
+  return { createFakeModel, startFakeModel };
 }
+
+export const { createFakeModel, startFakeModel } = modelFactories();
 
 const DEFAULT_MODELS = ['testkit-model'];
 
@@ -89,20 +123,23 @@ export class FakeModelImpl implements FakeModel {
   private readonly routes: LaneState[] = [];
   private readonly records: RecordedRequest[] = [];
   private readonly recordedProblems: string[] = [];
+  private readonly refusals: Refusal[] = [];
   private readonly sent = new SentReplies();
   private readonly cache: PromptCacheLedger;
   private readonly arrivalListeners = new Set<() => void>();
   private readonly stateListeners = new Set<() => void>();
   private readonly activeSinks = new Set<PlaybackSink>();
   private readonly fileUploads: { -readonly [K in keyof FileUpload]: FileUpload[K] }[] = [];
+  private readonly fileOf = (id: string): FileUpload | undefined => this.fileUploads.findLast((upload) => upload.id === id && upload.state === 'stored');
   private uploadsHeld = false;
   private endpoint: HttpEndpoint | undefined;
   private starting: Promise<HttpEndpoint> | undefined;
 
-  constructor(private readonly options: FakeModelOptions) {
+  constructor(private readonly options: FakeModelOptions, private readonly checks: () => ModelChecks | undefined) {
     if (options.chunking !== undefined) validateChunking(options.chunking);
     this.cache = new PromptCacheLedger({ requireCacheKey: options.requirePromptCacheKey });
-    const onScripted = (step: Step): void => this.claimHold(step);
+    this.requireVerification();
+    const onScripted = (step: Step): void => this.onScripted(step);
     const closing = this.closing.signal;
     this.builtIn.set('main', new LaneState('main', 'fail', onScripted, closing));
     this.builtIn.set('subagent', new LaneState('subagent', 'fail', onScripted, closing));
@@ -157,13 +194,22 @@ export class FakeModelImpl implements FakeModel {
     if (this.builtIn.has(name) || this.routes.some((route) => route.name === name)) {
       throw new TestkitError(`A lane named ${JSON.stringify(name)} already exists`);
     }
-    const lane = new LaneState(name, 'fail', (step) => this.claimHold(step), this.closing.signal, match);
+    const lane = new LaneState(name, 'fail', (step) => this.onScripted(step), this.closing.signal, match);
     this.routes.push(lane);
     return lane;
   }
 
+  refuseWhile(reason: string, matches: LaneMatcher, { status = 400, ...error }: RefusalOptions): void {
+    this.requireVerification();
+    this.refusals.push({ reason, matches, step: httpError(status, error), count: 0 });
+  }
+
   hold(name: string): Hold {
     return this.holds.handle(name);
+  }
+
+  holdTimeout(error: unknown): HoldTimeout | undefined {
+    return this.holds.timeout(error, this.records);
   }
 
   requests(lane?: string): readonly ModelRequest[] {
@@ -225,6 +271,7 @@ export class FakeModelImpl implements FakeModel {
       throw new TestkitError('expectCacheBreak() declares a break for the prompt cache check, which this model was created without (checkPromptCache: false)');
     }
     this.cache.expect(reason, options);
+    this.requireVerification();
   }
 
   promptCacheProblems(): readonly string[] {
@@ -261,15 +308,20 @@ export class FakeModelImpl implements FakeModel {
       if (remaining.length === 0) continue;
       problems.push(`lane ${JSON.stringify(lane.name)} has ${remaining.length} unused step(s): ${remaining.map(describeStep).join(', ')}`);
     }
+    for (const { reason, count } of this.refusals) {
+      if (count === 0) problems.push(`refuseWhile(${JSON.stringify(reason)}) never refused a request`);
+    }
     for (const { name, request } of this.holds.unsettled()) {
       problems.push(`hold ${JSON.stringify(name)} was reached by request #${request.index} but never released, failed, or cut`);
     }
     problems.push(...this.promptCacheProblems());
+    this.checks()?.checked(this);
     if (problems.length > 0) throw new FakeModelVerificationError(problems);
   }
 
   async close(): Promise<void> {
     if (this.closing.signal.aborted) return;
+    this.checks()?.beforeClose(this);
     this.closing.abort();
     for (const sink of this.activeSinks) sink.disconnect();
     if (this.starting === undefined) return;
@@ -346,6 +398,7 @@ export class FakeModelImpl implements FakeModel {
       return;
     }
     const record = new RecordedRequest(this.records.length, lane.name, lane.nextIndex, facts, receivedAt, () => this.notify(this.stateListeners));
+    this.requireVerification();
     this.records.push(record);
     lane.record(record);
     this.cache.observe(
@@ -353,13 +406,9 @@ export class FakeModelImpl implements FakeModel {
       codec.promptPrefix(body, path),
     );
     this.notify(this.arrivalListeners);
-    if (this.options.checkMessages !== false) {
-      for (const problem of messageProblems(view.messages)) this.problem(`request #${record.index} (${lane.name}): ${problem}`);
-    }
-    if (this.options.checkRequests !== false) {
-      for (const problem of codec.requestProblems({ body, dialect: facts.metadata === undefined ? 'openai' : 'kimi', model: view.model, sent: this.sent })) this.problem(`request #${record.index} (${lane.name}): ${problem}`);
-    }
-    const step = await this.resolveStep(lane, record, codec, sink);
+    const refused = this.refusalOf(record, facts, codec, view);
+    const resolved = refused ?? (await this.resolveStep(lane, record, codec, sink));
+    const step = resolved?.kind === 'reply' && this.options.spacedArguments === true ? withSpacedArguments(resolved, codec.name) : resolved;
     if (step === undefined) {
       if (record.state === 'failed') this.cache.reject(record.index);
       return;
@@ -368,7 +417,7 @@ export class FakeModelImpl implements FakeModel {
     if (step.kind === 'reply' && this.options.checkCalls !== false) {
       for (const problem of callProblems(step, record.view.tools)) this.problem(`request #${record.index} (${lane.name}): ${problem}`);
     }
-    if (step.kind === 'reply') this.sent.record(record.view.model, step, (callIndex, call) => call.id ?? this.callId(record.index, callIndex));
+    if (step.kind === 'reply') this.sent.record(codec.name, record.view.model, step, (callIndex, call) => call.id ?? this.callId(record.index, callIndex), codec.name === 'anthropic' ? conversationOf(body) : undefined);
     record.playing(step);
     try {
       await play(step, this.playbackOf(step, record, codec, sink));
@@ -379,6 +428,29 @@ export class FakeModelImpl implements FakeModel {
     }
     if (sink.gone && !record.settled) record.transition('aborted');
     if (record.state === 'failed' || (record.state === 'cut' && !sink.headSent)) this.cache.reject(record.index);
+  }
+
+  private refusalOf(record: RecordedRequest, facts: RequestFacts, codec: ProtocolCodec, view: RequestView): ErrorStep | undefined {
+    const dialect = facts.metadata === undefined ? 'openai' : 'kimi';
+    const messages: string[] = [];
+    const report = (problem: string): void => this.problem(`request #${record.index} (${record.lane}): ${problem}`);
+    if (this.options.checkMessages !== false) {
+      for (const { problem, fault } of messageFindings(view.messages)) {
+        report(problem);
+        if (fault !== undefined && refusesPairing(codec.name, view.messages)) messages.push(pairingMessage(codec.name, dialect, fault));
+      }
+    }
+    if (this.options.checkRequests !== false) {
+      for (const { problem, message } of codec.rejections({ body: facts.body, dialect, model: view.model, sent: this.sent, fileOf: this.fileOf, checkFileReferences: this.options.checkFileReferences })) {
+        report(problem);
+        if (message !== undefined) messages.push(message);
+      }
+    }
+    if (messages[0] !== undefined) return httpError(400, { message: messages[0], type: codec.name === 'google' ? 'INVALID_ARGUMENT' : 'invalid_request_error' });
+    const refusal = this.refusals.find(({ matches }) => matches(facts));
+    if (refusal === undefined) return undefined;
+    refusal.count += 1;
+    return refusal.step;
   }
 
   private async resolveStep(lane: LaneState, record: RecordedRequest, codec: ProtocolCodec, sink: PlaybackSink): Promise<ScriptedStep | undefined> {
@@ -438,11 +510,14 @@ export class FakeModelImpl implements FakeModel {
   }
 
   private playbackOf(step: ScriptedStep, record: RecordedRequest, codec: ProtocolCodec, sink: PlaybackSink): Playback {
+    const usage = step.kind === 'reply' ? resolveUsage(step, record.rawBody, this.cachedTokensOf(step, record)) : null;
+    record.reported(usage);
     const context: EncodeContext = {
       responseId: (step.kind === 'reply' ? step.responseId : undefined) ?? `testkit-${record.index}`,
       model: record.view.model ?? DEFAULT_MODELS[0] ?? 'testkit-model',
-      usage: step.kind === 'reply' ? resolveUsage(step, record.rawBody, this.cachedTokensOf(step, record)) : null,
+      usage,
       callId: (callIndex, call) => call.id ?? this.callId(record.index, callIndex),
+      asServed: this.options.serviceStreams === true,
     };
     return {
       codec,
@@ -548,7 +623,13 @@ export class FakeModelImpl implements FakeModel {
     else respondPlain(sink, 200, fileObjectOf(upload));
   }
 
-  private claimHold(step: Step): void {
+  private requireVerification(): void {
+    verifiedModels.delete(this);
+    this.checks()?.pending.add(this);
+  }
+
+  private onScripted(step: Step): void {
+    this.requireVerification();
     if (typeof step === 'function' || step.hold === undefined) return;
     this.holds.claim(step.hold.name, step.hold.beforeUnit, step.label);
   }
@@ -573,6 +654,7 @@ export class FakeModelImpl implements FakeModel {
   }
 
   private problem(message: string): void {
+    this.requireVerification();
     this.recordedProblems.push(message);
   }
 
@@ -627,4 +709,12 @@ function summarize(records: readonly ModelRequest[]): string {
     (request) => `\n  #${request.index} ${request.lane} ${request.state} first user text ${JSON.stringify(request.firstUserText.slice(0, 80))}`,
   );
   return `; latest:${lines.join('')}`;
+}
+
+function withSpacedArguments(step: ReplyStep, protocol: string): ReplyStep {
+  if (!protocol.startsWith('openai')) return step;
+  return {
+    ...step,
+    parts: step.parts.map((part) => (part.type === 'call' && part.call.rawArguments === undefined ? { ...part, call: { ...part.call, rawArguments: JSON.stringify(part.call.args, null, 1).replaceAll(/\n\s*/g, ' ') } } : part)),
+  };
 }

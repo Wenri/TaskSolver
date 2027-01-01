@@ -25,7 +25,7 @@ import {
 import type { InstalledFile, InstalledRecord } from '#/features/plugin/app/store';
 import * as pluginStore from '#/features/plugin/app/store';
 import type { PluginMutationSummary, ReloadSummary } from '#/features/plugin/app/types';
-import { IRegionService } from '#/app/region/region';
+import { IRegionService } from '#/features/serviceRegion/serviceRegion';
 import {
     ITelemetryService,
     noopTelemetryService,
@@ -186,6 +186,30 @@ describe('PluginService (plugin boundary)', () => {
     while (createdDirs.length > 0) {
       const dir = createdDirs.pop();
       if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a duplicate custom install when rejectIfInstalled is set and still replaces by default', async () => {
+    const home = await makeHome();
+    await writeValidInstalledFile(home);
+    const first = await makePluginDir('dup-test', { version: '1.0.0', interface: { displayName: 'Dup Plugin' } });
+    const second = await makePluginDir('dup-test', { version: '2.0.0' });
+    createdDirs.push(first, second);
+    const host = makeHost(home);
+    try {
+      const svc = host.app.accessor.get(IPluginService);
+      await svc.installPlugin({ source: first });
+
+      await expect(svc.installPlugin({ source: second, rejectIfInstalled: true })).rejects.toMatchObject({
+        code: 'plugin.already_installed',
+        details: { pluginId: 'dup-test', displayName: 'Dup Plugin' },
+      });
+      expect((await svc.listPlugins()).find((plugin) => plugin.id === 'dup-test')?.version).toBe('1.0.0');
+
+      await svc.installPlugin({ source: second });
+      expect((await svc.listPlugins()).find((plugin) => plugin.id === 'dup-test')?.version).toBe('2.0.0');
+    } finally {
+      host.dispose();
     }
   });
 
@@ -578,10 +602,10 @@ describe('PluginService (plugin boundary)', () => {
       await svc.removePlugin({ id: 'toggle-demo' });
 
       expect(events.map((record) => [record.event, record.properties])).toEqual([
-        ['plugin_toggle', { plugin_id: 'toggle-demo', enabled: false, enabled_plugins: '' }],
+        ['plugin_toggle', { plugin_id: 'toggle-demo', enabled: false, enabled_plugins: '', origin: 'custom' }],
         [
           'plugin_toggle',
-          { plugin_id: 'toggle-demo', enabled: true, enabled_plugins: 'toggle-demo' },
+          { plugin_id: 'toggle-demo', enabled: true, enabled_plugins: 'toggle-demo', origin: 'custom' },
         ],
       ]);
     } finally {
