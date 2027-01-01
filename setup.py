@@ -208,7 +208,6 @@ class BuildPyNative(build_py):
             (os.path.join(root, "antigravity", "vendor", "libagy.so"),      "pyagy", "libagy.so",      False),  # build-id coupled to symbols.json — never strip
             (os.path.join(root, "antigravity", "vendor", "agy"),            "pyagy", "agy",            False),
             (os.path.join(root, "codex", "vendor", "codex-rs", "target", "release", "codex"), "pycodex", "codex", True),  # what debug info remains (_build_codex omits codex's own)
-            (os.path.join(root, "wirecap", "native", "build", "libwirecap_bridge.so"), "pycodex", "libwirecap_bridge.so", False),
             (os.path.join(root, "kimi", "vendor", "kimi-code", "apps", "kimi-code", "dist", "main.mjs"), "pykimi", "main.mjs", False),
             (os.path.join(root, "kimi", "native", "build", "wirecap_node.node"), "pykimi", "wirecap_node.node", False),
         ]

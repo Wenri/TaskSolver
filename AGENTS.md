@@ -193,7 +193,7 @@ probes enforce); import it only from provider `model.py` modules, behind the pac
 exports, so embedded CLI interpreters never import TaskSolver.
 
 The three linked CLIs host the `wirecap` bridge differently: agy converts its Go PIE into
-`libagy.so` linked by a C++ host (`vendor/agy`); Codex compiles `codex-wirecap` into its Rust binary and `dlopen`s `libwirecap_bridge.so` (`RTLD_GLOBAL`) when `WIRE_ENABLE` is set; Kimi loads
+`libagy.so` linked by a C++ host (`vendor/agy`); Codex compiles it into its Rust binary; Kimi loads
 an N-API addon (`kimi/native/build/wirecap_node.node` in the source checkout) through a source patch, promoting libpython to the
 global namespace (`dlopen(RTLD_GLOBAL|RTLD_NOLOAD)`) before `wire_start()` so Python's C extensions
 resolve the C API. Their exec/PTY clients use `WirePtyPopen` and `mp_child`, with the capture JSONL
@@ -443,12 +443,12 @@ into `pyclaude.claude_process`, emitting `claude_turn` events); headless Claude 
     changes and preserves Python 3.15's resource-tracker fd across `pty.fork`; restore the parent's
     flags before releasing the launch lock. Keep descriptor ownership and child reaping one-shot,
     including failed startup. PTY result/death readiness must drain buffered output before closing.
-  - `wirecap/native/` is the C ABI bridge (`libwirecap_bridge.a` and standalone `libwirecap_bridge.so`) that embeds CPython on a 16 MB-stack
-    worker thread: `libwirecap_bridge.a` is linked into the agy host and the Claude/Kimi N-API addons
-    (`claude/native/wirecap_node`, `kimi/native`), while the codex binary `dlopen`s
-    `libwirecap_bridge.so` (`RTLD_NOW | RTLD_GLOBAL`; `WIRECAP_BRIDGE_LIB` overrides) only when
-    `WIRE_ENABLE` is set, keeping the Rust binary free of Python/Boost link dependencies. They build with
-    GCC LTO (`TASKSOLVER_LTO`, default on). Repeated starts share one worker; shutdown drains accepted
+  - `wirecap/native/` is the C ABI bridge (`libwirecap_bridge.a`) that embeds CPython on a 16 MB-stack
+    worker thread, linked into the agy host, the codex binary (from the standalone
+    `wirecap/native/build`; `WIRECAP_BRIDGE_DIR` overrides) and the Claude/Kimi N-API addons
+    (`claude/native/wirecap_node`, `kimi/native`). They build with
+    GCC LTO (`TASKSOLVER_LTO`, default on); the archive holds fat LTO objects because codex's Rust
+    link cannot read GCC bytecode. Repeated starts share one worker; shutdown drains accepted
     events, joins once and prevents restart. Event-kind strings must live for the process lifetime.
     The bridge's and agy host's diagnostics go through `wire_logline.h`, one `write(2)` per line:
     glibc writes printf output to an unbuffered stderr in 128-byte pieces, and the worker, embedded
@@ -510,8 +510,8 @@ into `pyclaude.claude_process`, emitting `claude_turn` events); headless Claude 
     Unicode, payload truncation and concurrent stack diagnostics. App/SSE capture errors are
     exposed through `AgyResponse.response_capture_errors`; a truncated app snapshot cannot
     override complete wire text. Request rewriting is unsupported: the TLS book is asynchronous.
-- **`codex/`** → the `pycodex` package: OpenAI's Rust codex built from a vendored tree with
-  `codex-wirecap` `dlopen`ing `libwirecap_bridge.so` when capture is enabled. Each transport request owns a `ResponseCapture` ID through SSE/WebSocket events
+- **`codex/`** → the `pycodex` package: OpenAI's Rust codex built from a vendored tree with the bridge
+  compiled in. Each transport request owns a `ResponseCapture` ID through SSE/WebSocket events
   and termination; never correlate concurrent streams using a global latest-request ID.
   `test_codex_sdk_native.py` verifies overlapping requests against the real built app-server,
   and a three-turn `pycodex.Session` on the real TUI whose typed follow-ups must each submit.

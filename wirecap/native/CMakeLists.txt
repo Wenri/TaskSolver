@@ -62,28 +62,3 @@ target_include_directories(wirecap_bridge PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}") 
 target_link_libraries(wirecap_bridge PUBLIC
   ${WIRE_PY_LDFLAGS} -L${CONDA_PREFIX}/lib boost_thread boost_python${PY_TAG} -pthread)
 target_link_options(wirecap_bridge PUBLIC -Wl,-rpath,${CONDA_PREFIX}/lib)
-
-# Standalone build (`cmake -S wirecap/native -B wirecap/native/build`): also emit
-# libwirecap_bridge.so so codex-wirecap can dlopen() it at runtime when WIRE_ENABLE is set
-# without coupling the compiled codex ELF to libpython or Boost.
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  add_library(wirecap_bridge_shared SHARED pybridge.cpp)
-  set_target_properties(wirecap_bridge_shared PROPERTIES OUTPUT_NAME wirecap_bridge)
-  target_compile_features(wirecap_bridge_shared PRIVATE cxx_std_23)
-  target_compile_definitions(wirecap_bridge_shared PRIVATE WIRE_SHARED_EXPORT)
-  target_compile_options(wirecap_bridge_shared PRIVATE
-    -O2 -g -fPIC -Wall -Wextra -Wno-deprecated-declarations -Wno-missing-field-initializers
-    -fvisibility=hidden ${WIRE_PY_INCLUDES})
-  if(TASKSOLVER_LTO)
-    target_compile_options(wirecap_bridge_shared PRIVATE -flto=auto)
-    target_link_options(wirecap_bridge_shared PRIVATE -flto=auto)
-  endif()
-  target_include_directories(wirecap_bridge_shared PRIVATE
-    "${CONDA_PREFIX}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(wirecap_bridge_shared PRIVATE
-    ${WIRE_PY_LDFLAGS} -L${CONDA_PREFIX}/lib boost_thread boost_python${PY_TAG} -pthread)
-  # $ORIGIN/../../../.. resolves <prefix>/lib from <prefix>/lib/pythonX.Y/site-packages/pycodex/vendor/.
-  target_link_options(wirecap_bridge_shared PRIVATE
-    "-Wl,--enable-new-dtags,-rpath,$ORIGIN/../../../.."
-    "-Wl,-rpath,${CONDA_PREFIX}/lib")
-endif()

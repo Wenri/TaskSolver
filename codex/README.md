@@ -29,11 +29,10 @@ startup, and no environment variable turns that off. The pin is the update path.
   separate `openai-codex-cli-bin` runtime.
 
 ## The patch
-The `vendor/codex-rs/wirecap/` crate loads `libwirecap_bridge.so` via `dlopen` (`RTLD_NOW | RTLD_GLOBAL`)
-at startup only when `WIRE_ENABLE` is set (`WIRECAP_BRIDGE_LIB` names the shared library, falling
-back to `libwirecap_bridge.so` beside the executable or `wirecap/native/build/libwirecap_bridge.so`),
-so the compiled `codex` ELF carries no `libpython` or Boost link dependency and can be shared with
-standalone CLI deployments. `cli/src/main.rs` starts and stops the bridge.
+The `vendor/codex-rs/wirecap/` crate wraps `libwirecap_bridge.a` from the standalone
+`wirecap/native/build` that setup.py builds before cargo (`WIRECAP_BRIDGE_DIR` overrides it), so
+codex does not depend on the agy build; its fat GCC LTO objects provide regular machine code for the
+Rust linker. `cli/src/main.rs` starts and stops the bridge.
 Each SSE or WebSocket transport owns a capture guard: it records the outgoing JSON before
 compression, tags response events with the same request ID, and emits `codex_end` on completion,
 error or cancellation. The recorded JSON is the request as sent: since 0.172.0 that includes the

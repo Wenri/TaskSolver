@@ -26,12 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from tasksolver.reconstruct import LOCAL_ONLY
 
-REDISTRIBUTED: Final = (
-    "pycodex/vendor/codex",
-    "pycodex/vendor/libwirecap_bridge.so",
-    "pykimi/vendor/main.mjs",
-    "pykimi/vendor/wirecap_node.node",
-)
+REDISTRIBUTED: Final = ("pycodex/vendor/codex", "pykimi/vendor/main.mjs", "pykimi/vendor/wirecap_node.node")
 LICENSES: Final = ("LICENSE", "codex/vendor/LICENSE", "codex/vendor/NOTICE", "kimi/vendor/kimi-code/LICENSE")
 
 
