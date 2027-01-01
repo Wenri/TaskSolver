@@ -17,6 +17,12 @@
 extern "C" {
 #endif
 
+#if defined(WIRE_SHARED_EXPORT) && defined(__GNUC__)
+#define WIRE_API __attribute__((visibility("default")))
+#else
+#define WIRE_API
+#endif
+
 typedef enum { WIRE_ASYNC = 0, WIRE_SYNC = 1 } wire_mode_t;
 
 typedef struct {
@@ -39,23 +45,23 @@ typedef struct {
  *   WIRE_MAXCOPY    max bytes copied per event (default 1<<20)
  * Repeated calls share the same worker. Returns 0 on success, -1 on initialization
  * failure or after shutdown; a stopped interpreter is not restarted. */
-int  wire_start(void);
+WIRE_API int  wire_start(void);
 
 /* Emit an event. ASYNC: copies data, enqueues, returns immediately.
  * SYNC: enqueues and blocks until the worker returns a verdict. */
-void wire_emit(wire_event_t *ev);
+WIRE_API void wire_emit(wire_event_t *ev);
 
 /* Scalar-arg convenience for the common ASYNC capture path — trivial to call over FFI
  * (e.g. from Rust) without constructing a wire_event_t. Never returns a verdict. */
-void wire_emit_async(const char *kind, uint64_t stream_id, const uint8_t *data, size_t len);
+WIRE_API void wire_emit_async(const char *kind, uint64_t stream_id, const uint8_t *data, size_t len);
 
-int  wire_ready(void);
+WIRE_API int  wire_ready(void);
 
 /* Cooperatively stop + join the worker (idempotent). REQUIRED of every front-end at teardown —
  * relying on the ~PyBridge fallback risks destructing while another thread is still inside
  * bridge(). agy calls it from its os.Exit book (after the end-of-capture marker is emitted, since
  * Go's os.Exit bypasses libc exit); codex calls it at the end of main(). */
-void wire_shutdown(void);
+WIRE_API void wire_shutdown(void);
 
 #ifdef __cplusplus
 }  /* extern "C" */

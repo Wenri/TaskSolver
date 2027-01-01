@@ -9,9 +9,11 @@
 # (nix-configs passes its recipes):
 #   agyArchive        the pinned agy release tarball
 #   claudeExecutable  the pinned official `claude` executable
-#   codexBase         a Codex build of the vendored version to layer the
-#                     wirecap link on (default: upstream's codex-rs/default.nix
-#                     with the rusty_v8 assets below)
+#   codexExecutable   an already-built wirecap-patched `codex` ELF (skips
+#                     tasksolver-codex altogether when supplied)
+#   codexBase         a Codex derivation to override with the vendored source
+#                     when codexExecutable is null (default: upstream's
+#                     codex-rs/default.nix with the rusty_v8 assets below)
 # `patchnar` supplies bun_graph and the patchelf that keeps Bun's version
 # tables. `python315` must carry lief 1.x and claude-agent-sdk at
 # claude/vendor.json's tag; flake.nix's `deps` overlay adds both to nixpkgs.
@@ -53,6 +55,7 @@
   patchnar,
   agyArchive ? null,
   claudeExecutable ? null,
+  codexExecutable ? null,
   codexBase ? null,
 }:
 let
@@ -117,9 +120,8 @@ let
     ];
   };
 
-  # The static bridge Codex links (setup.py's standalone wirecap/native build).
+  # Standalone wirecap/native build (libwirecap_bridge.{a,so}).
   bridge = stdenv.mkDerivation {
-    # Unversioned: Codex links it, so TaskSolver's releases must not move it.
     name = "tasksolver-wirecap-bridge";
     src = subtree "wirecap/native";
     nativeBuildInputs = [
@@ -130,6 +132,7 @@ let
     installPhase = ''
       runHook preInstall
       install -Dm644 libwirecap_bridge.a $out/lib/libwirecap_bridge.a
+      install -Dm755 libwirecap_bridge.so $out/lib/libwirecap_bridge.so
       runHook postInstall
     '';
   };
@@ -171,8 +174,9 @@ let
   });
   # The vendored, patched CLI only: pycodex runs the binary itself, so no
   # wrapper, completions or code-mode host (a base's install hooks for those
-  # go too).
-  codex = (if codexBase != null then codexBase else defaultCodexBase).overrideAttrs (old: {
+  # go too). codex-wirecap dlopen()s libwirecap_bridge.so at runtime, so the
+  # Rust compile has no dependency on `bridge` or `prefix`.
+  codex = (if codexBase != null then codexBase else defaultCodexBase).overrideAttrs (_old: {
     pname = "tasksolver-codex";
     src = codexRs;
     cargoDeps = rustPlatform.fetchCargoVendor {
@@ -183,14 +187,11 @@ let
       "--bin"
       "codex"
     ];
-    env = old.env // {
-      WIRECAP_BRIDGE_DIR = "${bridge}/lib";
-      CONDA_PREFIX = prefix;
-    };
     postInstall = "";
     postFixup = "";
     postInstallCheck = "";
   });
+  codexExecutable' = if codexExecutable != null then codexExecutable else "${codex}/bin/codex";
 
   # The cleaned Bun runs during staging (bytecode caches) before its hash is
   # taken: give it the store's loader first.
@@ -358,7 +359,7 @@ let
       tar -xzf ${agyArchive'} -C antigravity/build antigravity
       echo "${agyPin.sha512}  antigravity/build/antigravity" | sha512sum -c
       mv antigravity/build/antigravity antigravity/build/antigravity-${agyPin.archive_sha512}.raw
-      install -Dm755 ${codex}/bin/codex codex/vendor/codex-rs/target/release/codex
+      install -Dm755 ${codexExecutable'} codex/vendor/codex-rs/target/release/codex
     '';
 
     # libagy.so's build-id is bound to symbols.json, and the natives' rpaths
@@ -383,6 +384,7 @@ let
         ;
       agyArchive = agyArchive';
       claudeExecutable = claudeExecutable';
+      codexExecutable = codexExecutable';
       # `tasksolver` (the terminal screens) and `tasksolver-python`, from an
       # environment of their own.
       launcher = callPackage ./nix/launcher.nix { inherit python tasksolver; };

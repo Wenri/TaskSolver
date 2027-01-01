@@ -1,7 +1,7 @@
 """Environment + argv wiring for a linked codex run.
 
-Codex is built from source with the wirecap bridge compiled in; agy links its converted Go
-binary into a C++ host. Their launchers share the same runtime: the
+Codex is built from source with codex-wirecap dlopening libwirecap_bridge.so when WIRE_ENABLE is
+set; agy links its converted Go binary into a C++ host. Their launchers share the same runtime: the
 launcher (``codexprocess.CodexPopen``, on the shared ``wirecap.runtime.pty`` bases) runs codex under
 a PTY and injects ``WIRE_MP_BOOT_FD`` so the bridge's ``wirecap.decode.mp_child`` streams decoded
 ``codex_turn``s home over a result queue. This module only builds the run env (the neutral ``WIRE_*``
@@ -24,9 +24,10 @@ def _vendored(in_pkg_rel: str, sibling_rel: str) -> str:
     return vendored(_PKG_DIR, "pycodex", in_pkg_rel, sibling_rel)
 
 
-# The from-source, wirecap-patched codex (gnu-dynamic; embeds the pixi libpython): the bundled
-# pycodex/vendor/codex (wheel) or the cargo output in a checkout.
+# The from-source, wirecap-patched codex (gnu-dynamic) and its dlopen-loaded CPython bridge:
+# the bundled pycodex/vendor/… (wheel) or the build outputs in a checkout.
 CODEX_BIN = _vendored("vendor/codex", "../vendor/codex-rs/target/release/codex")
+BRIDGE_LIB = _vendored("vendor/libwirecap_bridge.so", "../../wirecap/native/build/libwirecap_bridge.so")
 #: The interactive TUI's startup release check, off: a pinned build updates by its pin.
 NO_UPDATE_CHECK: tuple[str, str] = ("-c", "check_for_update_on_startup=false")
 
@@ -38,10 +39,11 @@ def linked_env(capture: str | os.PathLike[str], module: str = "pycodex.codex_pro
     """Environment that enables the wirecap bridge in codex and points it at ``capture``.
 
     Sets the neutral bridge contract (``WIRE_ENABLE`` gates the bridge on; ``WIRE_MODULE`` is the
-    dispatch module). No sys.path is injected: the bridge runs `site`, so the embedded interpreter
+    dispatch module; ``WIRECAP_BRIDGE_LIB`` names ``libwirecap_bridge.so`` for ``dlopen``). No
+    sys.path is injected: the bridge runs `site`, so the embedded interpreter
     imports pycodex/wirecap from its own env's site-packages — the same install the parent runs.
-    The binary's RUNPATH resolves libpython/Boost relative to the packaged executable. The
-    caller must use the same Python minor version; ``PYTHONHOME`` selects that environment's
+    ``libwirecap_bridge.so``'s RUNPATH resolves libpython/Boost relative to the packaged library.
+    The caller must use the same Python minor version; ``PYTHONHOME`` selects that environment's
     stdlib and site-packages for the embedded interpreter.
     ``OPENAI_API_KEY`` (if set) is inherited for API-key auth; otherwise codex uses its
     ``~/.codex/auth.json`` login."""
@@ -49,6 +51,7 @@ def linked_env(capture: str | os.PathLike[str], module: str = "pycodex.codex_pro
     env["WIRE_ENABLE"] = "1"
     env["WIRE_MODULE"] = module
     env["WIRE_CAPTURE"] = os.path.abspath(capture)
+    env.setdefault("WIRECAP_BRIDGE_LIB", BRIDGE_LIB)
     home = python_home(env)
     if home and not env.get("PYTHONHOME"):
         env["PYTHONHOME"] = home           # embedded interpreter finds this env's stdlib + site-packages

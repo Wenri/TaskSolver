@@ -1,6 +1,6 @@
 {
   "codexCargo": {
-    "drv": "/nix/store/giygq28csb2414p6pi59hrg16bcx0na8-cargo-deps-vendor.drv",
+    "drv": "/nix/store/dsbn959jkdl9r9hcafi0qw979jcybbqm-cargo-deps-vendor.drv",
     "hash": "sha256-CHa3AzIQ/alhQI0SgwNnZnHN2p7FbZc3PQmfLqnQFTA="
   },
   "kimiPnpm": {

@@ -1,31 +1,158 @@
-//! codex-wirecap — the Rust FFI shim onto the shared native bridge (`wirecap/native`,
-//! `libwirecap_bridge.a`), which embeds CPython on a worker thread and calls the Python
-//! `dispatch(kind, stream_id, data)` on the module named by `WIRE_MODULE`.
+//! codex-wirecap — runtime `dlopen` FFI shim onto the shared native bridge
+//! (`wirecap/native`, `libwirecap_bridge.so`), which embeds CPython on a worker thread and
+//! calls Python `dispatch(kind, stream_id, data)` on the module named by `WIRE_MODULE`.
 //!
 //! Capture calls sit at the HTTP boundary: the `/v1/responses` request and each streamed
 //! `ResponsesStreamEvent` share a [`ResponseCapture`] for exact request correlation.
 //!
-//! Fully gated: [`start`] no-ops unless `WIRE_ENABLE` is set, and [`emit`] no-ops until the
-//! bridge reports ready — so a normal `codex` run (outside pycodex) never spins up libpython.
-//! All calls are ASYNC (the bridge copies + enqueues), so they are safe to call from tokio
-//! worker threads: they never take the Python GIL on the caller's thread.
+//! Fully decoupled from libpython/Boost at link time: a plain `codex` run (`WIRE_ENABLE`
+//! unset) performs zero `dlopen` calls and carries no Python or Boost runtime dependencies,
+//! so the same compiled `codex` binary can serve standalone CLI deployments and TaskSolver.
 
 use std::ffi::CStr;
-use std::ffi::c_char;
-use std::ffi::c_int;
-use std::sync::Once;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-unsafe extern "C" {
-    fn wire_start() -> c_int;
-    fn wire_ready() -> c_int;
-    fn wire_emit_async(kind: *const c_char, stream_id: u64, data: *const u8, len: usize);
-    fn wire_shutdown();
-}
-
-static STARTED: Once = Once::new();
+static READY: AtomicBool = AtomicBool::new(false);
 static TURN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+mod imp {
+    use std::ffi::CStr;
+    use std::ffi::CString;
+    use std::ffi::c_char;
+    use std::ffi::c_int;
+    use std::ffi::c_void;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Once;
+    use std::sync::OnceLock;
+    use std::sync::atomic::Ordering;
+
+    use super::READY;
+
+    const RTLD_NOW: c_int = 2;
+    #[cfg(target_os = "macos")]
+    const RTLD_GLOBAL: c_int = 0x8;
+    #[cfg(not(target_os = "macos"))]
+    const RTLD_GLOBAL: c_int = 0x100;
+
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+
+    struct Bridge {
+        ready: unsafe extern "C" fn() -> c_int,
+        emit_async: unsafe extern "C" fn(*const c_char, u64, *const u8, usize),
+        shutdown: unsafe extern "C" fn(),
+    }
+
+    static INIT: Once = Once::new();
+    static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+
+    fn bridge_path() -> Option<PathBuf> {
+        if let Some(explicit) = std::env::var_os("WIRECAP_BRIDGE_LIB")
+            && !explicit.is_empty()
+        {
+            return Some(PathBuf::from(explicit));
+        }
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let beside = dir.join("libwirecap_bridge.so");
+        if beside.is_file() {
+            return Some(beside);
+        }
+        let checkout = dir.join("../../../../../wirecap/native/build/libwirecap_bridge.so");
+        if checkout.is_file() {
+            return Some(checkout);
+        }
+        Some(beside)
+    }
+
+    unsafe fn last_dlerror() -> String {
+        let err = unsafe { dlerror() };
+        if err.is_null() {
+            "unknown dlopen/dlsym error".to_string()
+        } else {
+            unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned()
+        }
+    }
+
+    unsafe fn load_bridge(path: &Path) -> Result<(Bridge, unsafe extern "C" fn() -> c_int), String> {
+        let c_path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| format!("invalid bridge path: {}", path.display()))?;
+        // RTLD_GLOBAL promotes libpython's symbols so stdlib/C-extension modules loaded by
+        // the embedded interpreter resolve Py* C-API entry points.
+        let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+        if handle.is_null() {
+            return Err(format!("{}: {}", path.display(), unsafe { last_dlerror() }));
+        }
+        unsafe fn sym(handle: *mut c_void, name: &'static CStr) -> Result<*mut c_void, String> {
+            let ptr = unsafe { dlsym(handle, name.as_ptr()) };
+            if ptr.is_null() {
+                Err(format!("{}: {}", name.to_string_lossy(), unsafe { last_dlerror() }))
+            } else {
+                Ok(ptr)
+            }
+        }
+        let start_ptr = unsafe { sym(handle, c"wire_start")? };
+        let ready_ptr = unsafe { sym(handle, c"wire_ready")? };
+        let emit_ptr = unsafe { sym(handle, c"wire_emit_async")? };
+        let shutdown_ptr = unsafe { sym(handle, c"wire_shutdown")? };
+        let wire_start: unsafe extern "C" fn() -> c_int = unsafe { std::mem::transmute(start_ptr) };
+        let bridge = Bridge {
+            ready: unsafe { std::mem::transmute(ready_ptr) },
+            emit_async: unsafe { std::mem::transmute(emit_ptr) },
+            shutdown: unsafe { std::mem::transmute(shutdown_ptr) },
+        };
+        Ok((bridge, wire_start))
+    }
+
+    pub fn start() {
+        INIT.call_once(|| {
+            let Some(path) = bridge_path() else {
+                eprintln!("[wirecap] could not determine libwirecap_bridge.so path");
+                return;
+            };
+            match unsafe { load_bridge(&path) } {
+                Ok((bridge, wire_start)) => {
+                    let rc = unsafe { wire_start() };
+                    let _ = BRIDGE.set(bridge);
+                    if rc == 0 {
+                        READY.store(true, Ordering::Release);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[wirecap] failed to load bridge: {err}");
+                }
+            }
+        });
+    }
+
+    pub fn shutdown() {
+        if !READY.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(bridge) = BRIDGE.get() {
+            unsafe { (bridge.shutdown)() };
+        }
+    }
+
+    pub fn emit(kind: &'static CStr, stream_id: u64, data: &[u8]) {
+        if let Some(bridge) = BRIDGE.get() {
+            unsafe {
+                if (bridge.ready)() == 0 {
+                    return;
+                }
+                (bridge.emit_async)(kind.as_ptr(), stream_id, data.as_ptr(), data.len());
+            }
+        }
+    }
+}
 
 /// Start the embedded-CPython bridge once, iff `WIRE_ENABLE` is set. Call at the very top of
 /// `main()`, before the tokio runtime — CPython initializes on the bridge's own worker thread.
@@ -33,34 +160,26 @@ pub fn start() {
     if std::env::var_os("WIRE_ENABLE").is_none() {
         return;
     }
-    STARTED.call_once(|| unsafe {
-        let _ = wire_start();
-    });
+    #[cfg(unix)]
+    imp::start();
 }
 
 /// Drain accepted captures and join the bridge worker at the end of `main()`.
-///
-/// No-op unless [`start`] actually ran, so a plain `codex` run (no WIRE_ENABLE) never touches
-/// libpython. NOTE this does not cover the paths that call `std::process::exit` (the interactive
-/// TUI's fatal-error exit, and `codex debug`'s handle_exit_status); `codex exec` — the path pycodex
-/// drives — returns from main normally and does reach here.
 pub fn shutdown() {
-    if !STARTED.is_completed() {
+    if !READY.load(Ordering::Acquire) {
         return;
     }
-    unsafe { wire_shutdown() };
+    #[cfg(unix)]
+    imp::shutdown();
 }
 
-/// Emit a capture event (ASYNC). No-op until the bridge is ready.
+/// Emit a capture event (ASYNC). Single relaxed load no-op unless [`start`] initialized the bridge.
 pub fn emit(kind: &'static CStr, stream_id: u64, data: &[u8]) {
-    // SAFETY: the bridge copies data before returning, but borrows kind until dispatch.
-    // The static lifetime keeps that queued pointer valid. No GIL is taken here.
-    unsafe {
-        if wire_ready() == 0 {
-            return;
-        }
-        wire_emit_async(kind.as_ptr(), stream_id, data.as_ptr(), data.len());
+    if !READY.load(Ordering::Relaxed) {
+        return;
     }
+    #[cfg(unix)]
+    imp::emit(kind, stream_id, data);
 }
 
 /// Capture one transport request and its response, including cancellation/error cleanup.
